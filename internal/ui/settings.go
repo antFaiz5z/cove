@@ -861,7 +861,7 @@ func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
 	enabled := installed && a.EnabledAgents[prov]
 	ui.Box().Key("agent-toggle").Disabled(!installed).Style(s.NoShrink(true)).Children(func() {
 		swSig := ui.NewSignal(enabled)
-		components.Switch(pal, "sw-agent-"+string(prov), swSig, "Toggle "+m.Name, func(next bool) {
+		components.Switch(pal, "sw-agent-"+string(prov), swSig, a.tf("settings.agents.toggle", map[string]any{"agent": m.Name}), func(next bool) {
 			if !next && a.enabledAgentCount() <= 1 {
 				swSig.Set(true)
 				a.toast(a.t("settings.agents.keepOne"))

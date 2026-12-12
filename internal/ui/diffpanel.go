@@ -239,11 +239,11 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 									components.HoverTransition,
 								}
 								txtCol := pal.TextMuted
-								txtWeight := s.Weight(400)
+								txtWeight := components.WeightRegular
 								if active {
 									btnAttrs = append(btnAttrs, s.Background(pal.Surface), s.BorderColor(pal.BorderSubtle))
 									txtCol = pal.Text
-									txtWeight = s.Medium
+									txtWeight = components.WeightMedium
 								} else {
 									btnAttrs = append(btnAttrs, s.BorderColor(s.Transparent), s.Hover(s.Background(pal.SurfaceHover)))
 								}

@@ -34,10 +34,8 @@ func startPi(ctx context.Context, bin string, req RunRequest, emit func(Event)) 
 	if name, args := SplitSlashCommand(req.Prompt); name == "compact" && len(req.Images) == 0 {
 		return startPiCompact(ctx, bin, req, args, emit), nil
 	}
-	if emit != nil {
-		if commands, err := piCommands(ctx, bin, req); err == nil {
-			emit(Event{Kind: EventCommands, Commands: commands})
-		}
+	if h := discoverGoalCommands(ctx, bin, req, emit, piCommands); h != nil {
+		return h, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

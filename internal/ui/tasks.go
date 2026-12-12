@@ -101,6 +101,11 @@ func (t *Thread) monitoringTasks() bool {
 }
 
 func (a *App) continueWithTasks(tab *ChatTab, t *Thread, msg QueuedMessage) bool {
+	// Goal commands must go through the provider's command path, even when
+	// the queue drains because a task monitor became available.
+	if agent.IsGoalCommand(agent.Provider(t.Provider), msg.Text) {
+		return false
+	}
 	if msg.PermissionMode != "" && msg.PermissionMode != t.Mode {
 		return false
 	}

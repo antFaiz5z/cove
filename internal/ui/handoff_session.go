@@ -71,6 +71,7 @@ func (a *App) stageSwitch(tab *ChatTab, src *Thread, prov Provider, model, effor
 // The thread is Cove's timeline. The CLI session and its capabilities belong
 // only to the previous provider and cannot be resumed by the receiving one.
 func (a *App) switchAgent(t *Thread, h *handoffInput) {
+	a.discardGoalControls(t, true)
 	t.resetAgentSession()
 	t.Provider, t.ModelID, t.Effort = h.target, h.model, h.effort
 	t.ModelLabel = a.composerModelLabel(h.target, h.model, h.effort, false)
@@ -85,6 +86,9 @@ func (t *Thread) resetAgentSession() {
 	t.SessionID, t.SessionMode, t.ForkPending = "", "", false
 	t.ContextUsed, t.ContextWindow = 0, 0
 	t.AvailableCommands = nil
+	t.goal, t.goalUnsupported, t.resumeOnQuota = nil, false, false
+	t.pendingGoal = ""
+	t.goalFallback = ""
 	t.AgentTermCmd, t.AgentTermErr = "", ""
 }
 

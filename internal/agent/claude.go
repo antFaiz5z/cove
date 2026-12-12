@@ -94,10 +94,12 @@ type claudeModelUsage struct {
 }
 
 type claudeEnvelope struct {
-	Attempt     int `json:"attempt"`
-	MaxRetries  int `json:"max_retries"`
-	RetryDelay  int `json:"retry_delay_ms"`
-	ErrorStatus int `json:"error_status"`
+	IsSynthetic    bool   `json:"isSynthetic"`
+	TerminalReason string `json:"terminal_reason"`
+	Attempt        int    `json:"attempt"`
+	MaxRetries     int    `json:"max_retries"`
+	RetryDelay     int    `json:"retry_delay_ms"`
+	ErrorStatus    int    `json:"error_status"`
 
 	Type            string                      `json:"type"`
 	Subtype         string                      `json:"subtype"`
@@ -137,7 +139,9 @@ type claudeEnvelope struct {
 }
 
 type claudeMessage struct {
-	Content []claudeBlock `json:"content"`
+	StopReason string        `json:"stop_reason"`
+	Model      string        `json:"model"`
+	Content    []claudeBlock `json:"content"`
 }
 
 type claudeBlock struct {
@@ -153,6 +157,10 @@ type claudeBlock struct {
 }
 
 func newClaudeParser() func(string, func(Event)) {
+	return claudeParserForSession(RunRequest{})
+}
+
+func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 	type stream struct {
 		text, thought bool
 		transcript    string
@@ -166,6 +174,12 @@ func newClaudeParser() func(string, func(Event)) {
 	commands := make(map[string]bool)
 
 	var background []BackgroundTask
+	var goal claudeGoal
+	if req.Provider == ProviderClaude && req.SessionGoal != nil && !req.ForkSession && req.SessionID != "" {
+		goal.session = req.SessionID
+		goal.current = *req.SessionGoal
+		goal.current.TimeUsedSeconds = 0
+	}
 	return func(line string, emit func(Event)) {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -193,6 +207,7 @@ func newClaudeParser() func(string, func(Event)) {
 		}
 		if parent == "" && env.SessionID != "" {
 			emit(Event{Kind: EventSession, SessionID: env.SessionID})
+			goal.observe(env, len(background) > 0, emit)
 		}
 		if parent != "" {
 			if env.Type == "result" {

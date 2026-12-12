@@ -237,10 +237,10 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 }
 
 // SimplePickerState tracks the lightweight floating dropdown for selecting a
-// repository, base branch, or permission mode on the composer bar.
+// repository, branch, permission mode, or goal action on the composer bar.
 type SimplePickerState struct {
 	Open   bool
-	Kind   string // "repo", "branch", "worktree", or "mode"
+	Kind   string // "repo", "branch", "worktree", "goal", or "mode"
 	PaneID string
 	TabID  string
 	Anchor ui.Rect
@@ -288,11 +288,15 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 			if !a.SimplePicker.Open {
 				return
 			}
-			_, _, tab := a.findPaneAndTab(a.SimplePicker.PaneID, a.SimplePicker.TabID)
+			pane, _, tab := a.findPaneAndTab(a.SimplePicker.PaneID, a.SimplePicker.TabID)
 			if tab == nil {
 				return
 			}
 			winBounds := a.currentWinBounds()
+			if a.SimplePicker.Kind == "goal" {
+				a.renderGoalMenu(pal, pane, tab, winBounds)
+				return
+			}
 			if a.SimplePicker.Kind == "mode" {
 				a.renderModePickerPopover(pal, tab, winBounds)
 				return
@@ -979,20 +983,11 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					}
 				}
 			}
-			if len(alternatives) > 0 {
+			// A chat's current agent may no longer be installed, making even a
+			// single available agent a valid switch target.
+			showAgents := len(agents) > 1 || len(alternatives) > 0
+			if showAgents {
 				cardW = 486
-			}
-			if isBlank {
-				switch {
-				case len(agents) >= 7:
-					cardW = 624
-				case len(agents) == 6:
-					cardW = 548
-				case len(agents) >= 5:
-					cardW = 472
-				case len(agents) > 3:
-					cardW = 384
-				}
 			}
 
 			components.MenuBackdrop("model-picker-backdrop", 80, func() {
@@ -1000,7 +995,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 			})
 
 			card, px, py := anchoredPopoverCard(pal, "model-picker-card", a.ModelPicker.Anchor, cardW, 240, 81, winBounds)
-			card.Style(s.Padding(10), s.Gap(8))
+			card.Label(a.t("model.pickerTitle")).Style(s.Padding(10), s.Gap(8))
 			agentScroll := ui.NewScrollState()
 			currentModels := func() (Provider, bool, []agent.ModelChoice) {
 				a.sig.overlayRev.Get()
@@ -1027,35 +1022,11 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 					return
 				}
 				renderModels := func() {
-					if isBlank && len(agents) > 1 {
-						ui.Text(a.t("model.pickerTitle")).
-							Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(0, 4))
-
-						provIdx := 0
-						provLabels := make([]string, len(agents))
-						for i, m := range agents {
-							provLabels[i] = m.Name
-							if m.Provider == viewingProv {
-								provIdx = i
-							}
-						}
-						provSig := ui.NewSignal(provIdx)
-						ui.Watch(provSig.Get, func(idx, _ int) {
-							if idx >= 0 && idx < len(agents) && agents[idx].Provider != a.ModelPicker.Provider {
-								a.ModelPicker.Provider = agents[idx].Provider
-								a.ModelPicker.SubmenuIdx = -1
-								a.refreshWorkspaceModelsAsync(a.ModelPicker.Provider, a.ModelPicker.workDir)
-								a.markOverlays()
-							}
-						})
-						components.Segmented(pal, provSig, true, provLabels...)
-					} else {
-						ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
-							renderProviderIcon(viewingProv, 14, pal)
-							ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
-								Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-						})
-					}
+					ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
+						renderProviderIcon(viewingProv, 14, pal)
+						ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
+							Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+					})
 
 					if !installed {
 						a.renderAgentUnavailable(pal, viewingProv)
@@ -1066,7 +1037,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						})
 					}
 					listHeight := s.MaxHeight(210)
-					if len(alternatives) > 0 {
+					if showAgents {
 						listHeight = s.Grow(1)
 					}
 					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
@@ -1092,35 +1063,41 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						a.renderContextWindowChoices(pal, boundThread)
 					}
 				}
-				if len(alternatives) > 0 {
-					// The card is anchored at the bottom. Keep the agent buttons under the
-					// pointer even when the new catalog has only one row.
-					ui.Row().Style(s.Width(s.Fill), s.Height(298), s.Gap(10), s.Align(s.Stretch)).Children(func() {
-						ui.Column().Style(s.Width(150), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
-							ui.Text(a.t("handoff.switch")).Style(s.Padding(0, 5), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-							ui.ScrollView().Key("switch-agents-"+tab.ID).TrackScroll(agentScroll).Style(s.Width(s.Fill), s.MaxHeight(246)).Children(func() {
-								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-									for _, o := range agents {
-										brandGhostButton(pal, o.Name+" ›", o.Provider, o.Provider == viewingProv).Key("switch-"+tab.ID+"-"+string(o.Provider)).Style(s.Width(s.Fill), s.Justify(s.Start)).OnClick(func() {
-											a.ModelPicker.Provider = o.Provider
-											a.ModelPicker.SubmenuIdx = -1
-											a.refreshWorkspaceModelsAsync(o.Provider, a.ModelPicker.workDir)
-											a.markOverlays()
-										})
-									}
-								})
+				if !showAgents {
+					renderModels()
+					return
+				}
+				title := a.t("newWorktree.agentLabel")
+				if boundThread != nil {
+					title = a.t("handoff.switch")
+				}
+				// The card is anchored at the bottom. Keep the agent buttons under the
+				// pointer even when the new catalog has only one row.
+				ui.Row().Style(s.Width(s.Fill), s.Height(298), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+					ui.Column().Style(s.Width(150), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
+						ui.Text(title).Style(s.Padding(0, 5), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+						ui.ScrollView().Key("switch-agents-"+tab.ID).TrackScroll(agentScroll).Style(s.Width(s.Fill), s.MaxHeight(246)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+								for _, o := range agents {
+									brandGhostButton(pal, o.Name+" ›", o.Provider, o.Provider == viewingProv).Key("switch-"+tab.ID+"-"+string(o.Provider)).Style(s.Width(s.Fill), s.Justify(s.Start)).OnClick(func() {
+										a.ModelPicker.Provider = o.Provider
+										a.ModelPicker.SubmenuIdx = -1
+										a.refreshWorkspaceModelsAsync(o.Provider, a.ModelPicker.workDir)
+										a.markOverlays()
+									})
+								}
 							})
 						})
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(renderModels)
 					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(renderModels)
+				})
+				if len(alternatives) > 0 {
 					components.MenuDivider(pal)
 					components.MenuItem(pal, "new-agent-chat-"+tab.ID, icons.plus, a.t("model.newAgentChat"), "›", nil).OnClick(func() {
 						a.ModelPicker.SubmenuIdx = -1
 						a.ModelPicker.handoffSearch = ui.NewSignal("")
 						a.markOverlays()
 					})
-				} else {
-					renderModels()
 				}
 			}
 			card.Children(func() { ui.Dynamic(renderContent) })

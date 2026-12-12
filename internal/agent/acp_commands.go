@@ -13,6 +13,7 @@ import (
 // snapshots separate until we know which session belongs to this thread.
 type acpCommandSet struct {
 	mu        sync.Mutex
+	ready     chan struct{}
 	sessionID string
 	pending   map[string]acpCommandList
 	current   acpCommandList
@@ -27,6 +28,7 @@ type acpCommandList struct {
 func (c *acpCommandSet) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.ready = nil
 	c.sessionID = ""
 	c.current = acpCommandList{}
 	c.pending = nil
@@ -38,7 +40,9 @@ func (c *acpCommandSet) publish(emit func(Event)) {
 	if len(c.modes) > 0 {
 		commands = append(slices.Clone(commands), c.modes...)
 	}
-	emitACPCommands(commands, emit)
+	if commands != nil {
+		emit(Event{Kind: EventCommands, Commands: acpSlashCommands(commands)})
+	}
 }
 
 func (c *acpCommandSet) update(id string, list acpCommandList, emit func(Event)) {
@@ -55,6 +59,10 @@ func (c *acpCommandSet) update(id string, list acpCommandList, emit func(Event))
 		return
 	}
 	c.current = list
+	if c.ready != nil {
+		close(c.ready)
+		c.ready = nil
+	}
 	c.publish(emit)
 }
 
@@ -68,7 +76,10 @@ func (c *acpCommandSet) bind(id string, modes []acpAvailableCommand, emit func(E
 	c.modes = modes
 	list, ok := c.pending[id]
 	if !ok {
-		list = c.pending[""]
+		list, ok = c.pending[""]
+	}
+	if !ok {
+		c.ready = make(chan struct{})
 	}
 	c.pending = nil
 	// Clear the previous menu even when the new session advertises nothing.

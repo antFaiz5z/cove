@@ -504,6 +504,7 @@ func startACPWithPool(
 		pendingPerms    = map[string]*acpPendingPerm{}
 		suppressUpdates atomic.Bool
 		titles          sessionTitles
+		goals           acpGoals
 		emittedThought  atomic.Bool
 		done            = make(chan struct{})
 		faultCh         = make(chan error, 1)
@@ -588,11 +589,12 @@ func startACPWithPool(
 			if err := json.Unmarshal(env.Update, &upd); err != nil {
 				return
 			}
+			goals.update(req.Provider, env, upd.SessionUpdate, emit)
 			// Resume can replay both old chat messages and the only available
 			// title. Current commands may also arrive only during session/load.
 			replaying := suppressUpdates.Load()
 			if replaying && upd.SessionUpdate != "session_info_update" &&
-				!(supportsACPCLISessions(req.Provider) && upd.SessionUpdate == "available_commands_update") {
+				upd.SessionUpdate != "available_commands_update" {
 				return
 			}
 			if supportsACPCLISessions(req.Provider) {
@@ -643,11 +645,7 @@ func startACPWithPool(
 					}
 				}
 			case "available_commands_update":
-				if supportsACPCLISessions(req.Provider) {
-					worker.commands.update(env.SessionID, acpCommandList{commands: upd.AvailableCommands}, emit)
-				} else {
-					emitACPCommands(upd.AvailableCommands, emit)
-				}
+				worker.commands.update(env.SessionID, acpCommandList{commands: upd.AvailableCommands}, emit)
 			case "session_info_update":
 				titles.update(env.SessionID, firstNonEmpty(upd.Title, upd.Name), emit)
 
@@ -817,8 +815,10 @@ func startACPWithPool(
 			worker.lastMode = targetMode
 			emit(Event{Kind: EventSession, SessionID: sid})
 			titles.bind(sid, "", emit)
-			if supportsACPCLISessions(req.Provider) {
-				worker.commands.bind(sid, modes, emit)
+			goals.bind(sid, emit)
+			worker.commands.bind(sid, modes, emit)
+			if !worker.commands.prepareGoal(initCtx, &req, emit) {
+				return runCtx.Err()
 			}
 			if supportsACPCLISessions(req.Provider) || req.Provider == ProviderHermes {
 				emit(worker.session.Load().configEvent(req.Provider))

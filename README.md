@@ -97,6 +97,33 @@ For Copilot, Qwen Code, Kiro and Cline, install and sign in to the CLI first, th
 
 After starting or loading a chat, type `/` to see the session’s commands. Cove forwards standard ACP commands with their arguments. Kiro’s extension also accepts commands with a single value, such as `/effort high`. Use the terminal for interactive pickers, sign-in, Kiro commands requiring structured arguments, and CLI-only commands. Cline uses the local session backend. When it advertises the corresponding modes, `/plan` and `/act` switch modes and send any following text as the prompt.
 
+### Goal mode
+
+Click the target beside the attachment button or type `/goal`. The **Goal mode** chip appears below the text, and the editor shows only the objective. Click × to keep the draft as a regular message without changing a saved goal. The agent decides when to continue and when to stop.
+
+**Codex** reports the objective and status above the composer. Use `/goal` to check a saved goal, `/goal pause` to pause, `/goal resume` to continue or `/goal clear` to remove it. Use Stop to interrupt the current turn immediately.
+
+Grok Build and OpenCode (2.4.6+ with goal metadata) can also report live goal state. Claude Code reports goal changes through CLI acknowledgments. Cove labels completion as an estimate after a successful model turn with no pending background tasks. A later goal check can reopen it. Expand the status bar for the full objective, reported token usage and latest check when available. Cove restores the last snapshot on reopen. An idle goal is not running.
+
+For Codex, enable usage tracking and click the refresh icon on a usage-limited goal to request one automatic resume. Cove waits for a successful quota poll with capacity in every reported window, then checks the goal again with Codex. A new turn, session switch or app restart cancels this request. Budget limits require manual action.
+
+For other agents, click the **Goal mode** label to see this session’s goal commands. Press Esc to close the menu and keep your draft. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
+
+| Agent | Goal shortcuts |
+| --- | --- |
+| Claude Code, CodeBuddy | Check status and clear |
+| OpenCode, Hermes, Qwen Code, DeepSeek Harness, Oh My Pi, Pi (with goal extension) | Check status, pause, resume and clear |
+| Kimi | Check status, pause, resume and cancel with `/goal cancel` |
+| Grok Build | Check status, pause and resume. The live goal bar also offers clear. |
+| Kiro, MiMo Code | Clear |
+| ZCode | Resume |
+| GitHub Copilot CLI | Use `/goal` or the advertised `/autopilot` alias and turn it off with `off` |
+| Cline (with goal plugin) | Check status with `/goal status` and turn off with `/goal off` |
+| Antigravity, Cursor Agent | Send a goal when the session offers `/goal` |
+| Factory Droid | Start Missions with `/missions`, then provide the objective separately |
+
+When a command is unavailable in chat, choose **Open in TUI**. The target in the terminal toolbar lets you insert a command for review. Press Enter to submit it yourself. Multiline goals are copied instead. Check the CLI’s command list first, especially for plugins and older versions.
+
 ## Download & Installation
 
 ### Desktop ([Latest Release](https://github.com/murongg/cove/releases/latest))

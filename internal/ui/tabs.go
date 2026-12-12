@@ -71,6 +71,7 @@ const (
 // empty, the tab renders the "New Chat / Worktree" composer canvas.
 type ChatTab struct {
 	team              *chatTeam
+	goalExpanded      bool
 	pendingSwitch     *handoffInput
 	edit              *messageEdit
 	ID                string

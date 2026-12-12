@@ -49,6 +49,7 @@ func (a *App) setAgentQuotaTracking(provider Provider, enabled bool) {
 	a.savePreferences()
 	a.refreshAgentQuotas(false)
 	a.markSettings()
+	a.markChat()
 }
 
 func (a *App) clearAgentQuota(provider Provider) {
@@ -57,6 +58,11 @@ func (a *App) clearAgentQuota(provider Provider) {
 		entry.cancel()
 	}
 	delete(a.quota.entries, provider)
+	if provider == ProviderCodex {
+		for _, th := range a.Threads {
+			th.resumeOnQuota = false
+		}
+	}
 }
 
 func (a *App) refreshAgentQuotas(force bool) {
@@ -134,6 +140,9 @@ func (a *App) probeAgentQuota(status agent.CLIStatus, previous *quotaEntry, read
 			entry.reading = reading
 			entry.err = err
 			entry.checkedAt = time.Now()
+			if p == ProviderCodex && err == nil {
+				a.resumeLimitedGoals(reading)
+			}
 			var limited *agent.QuotaRateLimit
 			if errors.As(err, &limited) {
 				if a.quota.retryAt == nil {

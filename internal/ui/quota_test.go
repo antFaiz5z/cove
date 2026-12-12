@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/components"
 	"cove/internal/config"
 
 	"github.com/egoist/mygo/ui"
@@ -371,5 +372,32 @@ func agentQuotaTestCLIs() map[agent.Provider]agent.CLIStatus {
 		agent.ProviderZCode:       {Installed: true},
 		agent.ProviderPi:          {Installed: true},
 		agent.ProviderGrok:        {Installed: false},
+	}
+}
+
+func TestQuotaSummaryKeepsLongLabelsOnOneLine(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.CLIStatus = agentQuotaTestCLIs()
+	entry := &quotaEntry{}
+	a.quota.entries = map[Provider]*quotaEntry{ProviderCodex: entry}
+	height := func(label string) (float32, float32) {
+		entry.reading.Plan = label
+		status := a.quotaStatus(ProviderCodex, entry)
+		tt := ui.NewTester(func() {
+			a.renderQuotaSummary(components.NewPalette(false), modelOption{Provider: ProviderCodex, Name: label})
+		}, 294, 300)
+		name, ok := tt.Find(label)
+		line, found := tt.Find(status)
+		if !ok || !found {
+			t.Fatal("missing quota labels")
+		}
+		return name.H, line.H
+	}
+	name, status := height("Sample")
+	longName, longStatus := height("Example plan with a very long name that exceeds the width of the quota popover")
+	if longName > name+1 || longStatus > status+1 {
+		t.Errorf("summary heights grew from %v/%v to %v/%v", name, status, longName, longStatus)
 	}
 }

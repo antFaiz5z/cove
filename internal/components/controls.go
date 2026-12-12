@@ -387,7 +387,7 @@ func NavItem[B ui.BoolValue](pal Palette, key string, icon *ui.SVG, label string
 			)
 		})
 		if icon != nil {
-			ui.Icon(icon).Style(s.ZIndex(1), s.FontSize(14))
+			ui.Icon(icon).Style(s.ZIndex(1), s.FontSize(14), s.NoShrink(true))
 		}
 		ui.Text(label).Style(
 			s.ZIndex(1),
@@ -398,7 +398,7 @@ func NavItem[B ui.BoolValue](pal Palette, key string, icon *ui.SVG, label string
 				}
 				return WeightRegular
 			}),
-			s.SingleLine(true),
+			s.SingleLine(true), s.MinWidth(0),
 		)
 	})
 	return btn

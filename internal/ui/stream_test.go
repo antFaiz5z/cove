@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2124,5 +2125,23 @@ func TestStreamBurstUpdatesChatOncePerFrame(t *testing.T) {
 		if th.Status != StatusReady || msg.ThinkingLive || msg.textSig.Peek() != "first and second end" {
 			t.Fatal("turn completion lost the last chunk or status")
 		}
+	}
+}
+
+func TestAgentStartFailureRecordsOriginalError(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	a.NotifyComplete = false
+	launchErr := errors.New("sample runner could not start")
+	a.Runner = zcodeTestRunnerFunc(func(context.Context, agent.RunRequest, func(agent.Event)) (*agent.RunHandle, error) {
+		return nil, launchErr
+	})
+	th := a.activeThread()
+	msg := &Message{ID: "sample-turn"}
+	th.Messages = []*Message{msg}
+	a.launchAgentTurn(th, msg, "sample prompt")
+	frameUntil(t, tt, "failed launch", func() bool { return th.RunHandle == nil })
+	if msg.outcome != agent.TurnFailed || msg.lastError != launchErr.Error() || !strings.Contains(msg.Text, launchErr.Error()) {
+		t.Fatalf("outcome=%q lastError=%q text=%q", msg.outcome, msg.lastError, msg.Text)
 	}
 }

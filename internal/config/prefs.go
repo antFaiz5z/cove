@@ -124,10 +124,23 @@ type SavedMessage struct {
 	BackgroundRun     *SavedAgentRun     `json:"background_run,omitempty"`
 }
 
+// SavedGoal stores the latest session goal without any pending actions.
+type SavedGoal struct {
+	Objective       string `json:"objective"`
+	Status          string `json:"status"`
+	ID              string `json:"id,omitempty"`
+	TimeUsedSeconds int64  `json:"timeUsedSeconds,omitempty"`
+	TokensUsed      int64  `json:"tokensUsed,omitempty"`
+	TokenBudget     int64  `json:"tokenBudget,omitempty"`
+	Checks          int    `json:"checks,omitempty"`
+	LastCheck       string `json:"lastCheck,omitempty"`
+}
+
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
 	Team         *ChatTeam         `json:"team,omitempty"`
+	Goal         *SavedGoal        `json:"goal,omitempty"`
 	Unread       bool              `json:"unread,omitempty"`
 	ID           string            `json:"id"`
 	RepoID       string            `json:"repo_id,omitempty"`

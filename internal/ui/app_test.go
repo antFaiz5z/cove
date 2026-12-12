@@ -673,7 +673,8 @@ func TestSettingsAgentAvailability(t *testing.T) {
 	if err := tester.Click("Re-detect"); err != nil {
 		t.Fatalf("re-detect Agent CLIs: %v", err)
 	}
-	if err := tester.Click("Toggle Claude"); err != nil {
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("切换 Claude 启用状态"); err != nil {
 		t.Fatalf("toggle Claude after detection: %v", err)
 	}
 	if !app.EnabledAgents[ProviderClaude] {
@@ -1293,11 +1294,14 @@ func TestModelPickerPopoverAndPropagation(t *testing.T) {
 		t.Fatalf("click blank tab model pill: %v", err)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		_ = tester2.Click("Codex")
+		if err := tester2.Click("Codex ›"); err != nil {
+			t.Fatal(err)
+		}
+		tester2.Advance(300 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-codex-picker-en.png"), tester2.Image())
 	}
-	if err := tester2.Click("Antigravity"); err != nil {
-		t.Fatalf("switch to Antigravity tab in blank picker: %v", err)
+	if err := tester2.Click("Antigravity ›"); err != nil {
+		t.Fatalf("select Antigravity in blank picker: %v", err)
 	}
 	if err := tester2.Click("Gemini 4 Neon"); err != nil {
 		t.Fatalf("click Gemini 4 Neon to open Thinking effort submenu: %v", err)
@@ -2166,44 +2170,31 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 }
 
 func TestComposerPopoversAnchorTightlyAboveTrigger(t *testing.T) {
-	_, tester := newHeadlessApp(true, "zh-Hans")
+	app, tester := newHeadlessApp(true, "zh-Hans")
 	if err := tester.Click("新建"); err != nil {
 		t.Fatalf("click 新建: %v", err)
 	}
 
-	// 1. Blank-tab Claude model picker (4 rows) must sit tightly above "Claude ▾"
-	//    without leaving a large floating gap caused by a hardcoded estimated height.
+	// 1–2. The two-column picker has a fixed height even with a short model list.
 	modelTrig, ok := tester.Find("Claude ▾")
 	if !ok {
-		t.Fatalf("expected Claude ▾ trigger button")
+		t.Fatal("missing Claude trigger")
 	}
-	if err := tester.Click("Claude ▾"); err != nil {
-		t.Fatalf("open blank model picker: %v", err)
+	for _, label := range []string{"Claude ▾", "Codex ›"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Advance(300 * time.Millisecond)
+		card, ok := tester.Find(app.t("model.pickerTitle"))
+		if !ok {
+			t.Fatal("missing model picker")
+		}
+		if gap := modelTrig.Y - (card.Y + card.H); gap < 2 || gap > 12 {
+			t.Fatalf("expected picker just above the trigger after %q, got gap %.1f", label, gap)
+		}
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-model-picker-blank-dark-zh.png"), tester.Image())
-	}
-	haikuRow, ok := tester.Find("Claude Haiku")
-	if !ok {
-		t.Fatalf("expected Claude Haiku row in model picker")
-	}
-	// Card bottom padding (10px) + 6px anchor gap -> bottom row sits ~16px above trigger.
-	claudeGap := modelTrig.Y - (haikuRow.Y + haikuRow.H)
-	if claudeGap < 8 || claudeGap > 32 {
-		t.Fatalf("expected Claude model picker bottom row 8..32px above trigger, got %.1fpx (rowBottom=%.1f, trigY=%.1f)", claudeGap, haikuRow.Y+haikuRow.H, modelTrig.Y)
-	}
-
-	// 2. Switching to Codex (different row count) keeps the card bottom pinned to the trigger.
-	if err := tester.Click("Codex"); err != nil {
-		t.Fatalf("switch to Codex tab: %v", err)
-	}
-	codexLastRow, ok := tester.Find("o3")
-	if !ok {
-		t.Fatalf("expected o3 row in Codex picker")
-	}
-	codexGap := modelTrig.Y - (codexLastRow.Y + codexLastRow.H)
-	if codexGap < 8 || codexGap > 32 {
-		t.Fatalf("expected Codex model picker bottom row 8..32px above trigger, got %.1fpx", codexGap)
 	}
 	tester.Key(0, ui.KeyEscape)
 
@@ -4306,8 +4297,8 @@ func TestOpenCodeModelPickerModeAndHandoff(t *testing.T) {
 		t.Fatalf("open blank model picker: %v", err)
 	}
 	tester.Advance(300 * time.Millisecond)
-	if err := tester.Click("OpenCode"); err != nil {
-		t.Fatalf("select OpenCode tab: %v", err)
+	if err := tester.Click("OpenCode ›"); err != nil {
+		t.Fatalf("select OpenCode agent: %v", err)
 	}
 	tester.Advance(300 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -4379,8 +4370,8 @@ func TestHermesModelPickerModeAndHandoff(t *testing.T) {
 		t.Fatalf("open blank model picker: %v", err)
 	}
 	tester.Advance(300 * time.Millisecond)
-	if err := tester.Click("Hermes"); err != nil {
-		t.Fatalf("select Hermes tab: %v", err)
+	if err := tester.Click("Hermes ›"); err != nil {
+		t.Fatalf("select Hermes agent: %v", err)
 	}
 	tester.Advance(300 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -4452,8 +4443,8 @@ func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
 		t.Fatalf("open blank model picker: %v", err)
 	}
 	tester.Advance(300 * time.Millisecond)
-	if err := tester.Click("ZCode"); err != nil {
-		t.Fatalf("select ZCode tab: %v", err)
+	if err := tester.Click("ZCode ›"); err != nil {
+		t.Fatalf("select ZCode agent: %v", err)
 	}
 	tester.Advance(300 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
@@ -5225,7 +5216,7 @@ func TestPermissionModeMemoryPersistsAcrossNewTabsWorktreesAndRestart(t *testing
 	if err := tester.Click("Claude ▾"); err != nil {
 		t.Fatalf("open blank tab model picker: %v", err)
 	}
-	if err := tester.Click("Antigravity"); err != nil {
+	if err := tester.Click("Antigravity ›"); err != nil {
 		t.Fatalf("switch blank picker to Antigravity: %v", err)
 	}
 	if err := tester.Click("Gemini 4 Neon"); err != nil {
@@ -5541,6 +5532,40 @@ func TestThreadUnreadLifecycleAndSidebarUX(t *testing.T) {
 			if app.ActiveThreadID != th1.ID || th1.Unread {
 				t.Fatalf("closing active tab landed on %q (unread=%v), want %q (unread=false)", app.ActiveThreadID, th1.Unread, th1.ID)
 			}
+		})
+	}
+}
+
+func TestWorkspacePanelCommandsCloseSettings(t *testing.T) {
+	for _, action := range []string{"act-toggle-sidebar", "act-toggle-diff"} {
+		t.Run(action, func(t *testing.T) {
+			a, tt := newHeadlessApp(false, "en")
+			defer a.Close()
+			a.ShowDiff = true
+			a.setPreviewFile(a.activeThread().ID, newDiffFile("sample.md", "sample.md", "", "", "sample"))
+			a.OpenSettings()
+			a.LangPicker.Open = true
+			a.Sync()
+			tt.Frame()
+			for _, item := range a.buildCommandPaletteItems() {
+				if item.id != action {
+					continue
+				}
+				item.run()
+				tt.Frame()
+				if a.ShowSettings || a.LangPicker.Open || !a.chatWrapEl.Valid() {
+					t.Error("panel command did not close settings and its picker")
+				}
+				if action == "act-toggle-sidebar" {
+					if !a.SidebarHidden || a.PreviewFile == nil {
+						t.Error("sidebar toggle changed the preview or left the sidebar open")
+					}
+				} else if a.ShowDiff || a.PreviewFile != nil || a.PreviewThreadID != "" {
+					t.Error("closed diff retained the file preview")
+				}
+				return
+			}
+			t.Fatal("missing panel command")
 		})
 	}
 }

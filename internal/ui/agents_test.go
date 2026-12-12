@@ -37,11 +37,12 @@ func TestAgentsNavigation(t *testing.T) {
 			}
 			click("Agents")
 			click("Codex CLI")
-			click("Toggle Codex")
+			toggle := a.tf("settings.agents.toggle", map[string]any{"agent": "Codex"})
+			click(toggle)
 			if a.EnabledAgents[ProviderCodex] {
 				t.Fatal("toggle did not update the agent preference")
 			}
-			click("Toggle Codex")
+			click(toggle)
 			click(a.t("flow.newRole"))
 			if a.flow.role.Provider != "codex" || a.flow.model.Peek() != "sample-model" {
 				t.Fatal("new role did not inherit the selected agent")

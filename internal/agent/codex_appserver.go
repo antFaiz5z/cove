@@ -62,6 +62,11 @@ type codexRPCMessage struct {
 	Error   *acpRPCError    `json:"error,omitempty"`
 }
 
+type codexPendingRPC struct {
+	method string
+	reply  chan codexRPCMessage
+}
+
 type codexPendingApproval struct {
 	method      string
 	permissions json.RawMessage
@@ -191,7 +196,7 @@ func startCodexAppServerWithArgs(
 		stdinClosed      bool
 		rpcMu            sync.Mutex
 		nextRPCID        int64
-		pendingRPC       = map[int64]chan codexRPCMessage{}
+		pendingRPC       = map[int64]codexPendingRPC{}
 		permMu           sync.Mutex
 		permSeq          int
 		pendingPerms     = map[string]*codexPendingApproval{}
@@ -248,7 +253,7 @@ func startCodexAppServerWithArgs(
 		nextRPCID++
 		id := nextRPCID
 		ch := make(chan codexRPCMessage, 1)
-		pendingRPC[id] = ch
+		pendingRPC[id] = codexPendingRPC{method, ch}
 		rpcMu.Unlock()
 
 		cleanup := func() {
@@ -338,7 +343,7 @@ func startCodexAppServerWithArgs(
 		tid := threadID
 		turnID := activeTurnID
 		stateMu.Unlock()
-		if tid == "" || turnID == "" {
+		if tid == "" {
 			return false
 		}
 		steerCtx, cancelSteer := context.WithTimeout(runCtx, 10*time.Second)
@@ -349,6 +354,17 @@ func startCodexAppServerWithArgs(
 				return false
 			}
 			prompt, images = linux.Prompt, linux.Images
+		}
+		if name, args := SplitSlashCommand(prompt); name == "goal" {
+			if len(images) > 0 {
+				return false
+			}
+			method, params := codexGoalRequest(args, tid)
+			resp, err := callRPC(steerCtx, method, params)
+			return err == nil && resp.Error == nil
+		}
+		if turnID == "" {
+			return false
 		}
 		if !turnActive.Load() && terminals.active() {
 			if !turnActive.CompareAndSwap(false, true) {
@@ -669,8 +685,23 @@ func startCodexAppServerWithArgs(
 			}
 		}
 
+		goals := codexGoals{timeout: time.NewTimer(goalTurnTimeout)}
+		goals.timeout.Stop()
+		defer goals.timeout.Stop()
+		updateGoal := func(method string, raw json.RawMessage, rpcErr *acpRPCError) {
+			stateMu.Lock()
+			sid := threadID
+			stateMu.Unlock()
+			if rpcErr == nil {
+				goals.update(sid, method, raw, emit, finishTurn)
+			} else if rpcErr.Code == -32601 {
+				emit(Event{Kind: EventGoal, SessionID: sid, Err: rpcErr.Message})
+			}
+		}
 		handleNotification := func(method string, rawParams json.RawMessage) {
 			switch method {
+			case "thread/goal/updated", "thread/goal/cleared":
+				updateGoal(method, rawParams, nil)
 			case "thread/started", "thread/name/updated":
 				// The server also announces child threads. Only the RPC response
 				// binds the primary session, never a broadcast notification.
@@ -723,6 +754,7 @@ func startCodexAppServerWithArgs(
 				}
 
 			case "turn/started":
+				goals.turnStarted()
 				var p struct {
 					Turn struct {
 						ID string `json:"id"`
@@ -1108,7 +1140,9 @@ func startCodexAppServerWithArgs(
 							feedAgentText("review-result", reviewText, true)
 						}
 					}
-					finishTurn(nil)
+					if goals.turnCompleted() {
+						finishTurn(nil)
+					}
 				}
 
 			case "error":
@@ -1154,13 +1188,16 @@ func startCodexAppServerWithArgs(
 				if hasID {
 					if idNum, ok := parseRPCNumericID(msg.ID); ok {
 						rpcMu.Lock()
-						ch, found := pendingRPC[idNum]
+						pending, found := pendingRPC[idNum]
 						if found {
 							delete(pendingRPC, idNum)
 						}
 						rpcMu.Unlock()
 						if found {
-							ch <- msg
+							if strings.HasPrefix(pending.method, "thread/goal/") {
+								updateGoal(pending.method, msg.Result, msg.Error)
+							}
+							pending.reply <- msg
 						}
 					}
 				}
@@ -1238,6 +1275,10 @@ func startCodexAppServerWithArgs(
 				threadParams["config"] = cfg
 			}
 
+			command, args := SplitSlashCommand(req.Prompt)
+			if command == "goal" && (len(req.Images) > 0 || len(req.Files) > 0) {
+				return fmt.Errorf("codex thread/goal/set: unsupported attachments")
+			}
 			var sid, title string
 			if strings.TrimSpace(req.SessionID) != "" {
 				method := "thread/resume"
@@ -1257,6 +1298,9 @@ func startCodexAppServerWithArgs(
 						sid = req.SessionID
 					}
 				}
+			}
+			if sid == "" && req.SessionID != "" && command == "goal" {
+				return fmt.Errorf("codex app-server: could not restore goal session")
 			}
 			if sid == "" {
 				resp, sErr := callRPC(initCtx, "thread/start", threadParams)
@@ -1292,6 +1336,20 @@ func startCodexAppServerWithArgs(
 				}
 			}
 
+			// Another client can change a goal while Cove is disconnected.
+			// The reader publishes the current snapshot before we decide to mutate it.
+			if expected := req.SessionGoal; expected != nil && command == "goal" && (args == "resume" || args == "pause" || args == "clear") {
+				method, params := codexGoalRequest("", sid)
+				reply, err := callRPC(initCtx, method, params)
+				if err != nil {
+					return err
+				}
+				if sid != req.SessionID || reply.Error != nil || !expected.matchesCodexSnapshot(reply.Result) {
+					emit(Event{Kind: EventStatus, StatusKey: "goal.failed"})
+					emit(Event{Kind: EventTurnCompleted})
+					return nil
+				}
+			}
 			method, params := codexTurnRequest(req, sid, skills)
 			turnActive.Store(true)
 			turnResp, err := callRPC(initCtx, method, params)
@@ -1300,6 +1358,17 @@ func startCodexAppServerWithArgs(
 			}
 			if turnResp.Error != nil {
 				return fmt.Errorf("%s", turnResp.Error.Message)
+			}
+			if strings.HasPrefix(method, "thread/goal/") {
+				status, err := codexGoalReply(method, turnResp.Result)
+				if err != nil {
+					return err
+				}
+				if status != "" {
+					emit(Event{Kind: EventStatus, StatusKey: status})
+					emit(Event{Kind: EventTurnCompleted})
+					return nil
+				}
 			}
 			var tRes struct {
 				Turn struct {
@@ -1317,6 +1386,8 @@ func startCodexAppServerWithArgs(
 			var poll <-chan time.Time
 			for {
 				select {
+				case <-goals.timeout.C:
+					return fmt.Errorf("codex app-server: timed out waiting for goal turn")
 				case err := <-turnDone:
 					if err != nil || doneEvent.Outcome != "" {
 						return err

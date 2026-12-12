@@ -652,6 +652,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				ServiceTier:  st.ServiceTier,
 				ModelLabel:   lbl,
 				SessionID:    st.SessionID,
+				goal:         (*agent.Goal)(st.Goal),
 				Unread:       st.Unread,
 				Mode:         mode,
 				Status:       StatusReady,
@@ -1004,6 +1005,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			ServiceTier:  th.ServiceTier,
 			ModelLabel:   th.ModelLabel,
 			SessionID:    th.SessionID,
+			Goal:         (*config.SavedGoal)(th.goal),
 			Unread:       th.Unread,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
 			Pinned:       th.Pinned,
@@ -1301,26 +1303,40 @@ func (a *App) toggleLocale() {
 	a.savePreferences()
 }
 
+// ToggleSidebar returns to the workspace and toggles its sidebar.
+func (a *App) ToggleSidebar() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	}
+	a.flow.page = ""
+	a.SidebarHidden = !a.SidebarHidden
+	a.closeRepoMenu()
+	a.closeSessionMenu()
+	a.markScreen()
+}
+
+// ToggleDiffPanel returns to the workspace and toggles the changes inspector.
+func (a *App) ToggleDiffPanel() {
+	if a.ShowOnboarding {
+		return
+	}
+	if a.ShowSettings {
+		a.closeSettings()
+	}
+	a.flow.page = ""
+	a.toggleDiffPanel()
+	a.markScreen()
+	a.markDiff()
+}
+
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
 	a.ShowSettings = false
 	a.flow.page = ""
 	a.toggleSplitPane()
-}
-
-// ToggleSidebar returns to the workspace if needed and toggles the left sidebar.
-func (a *App) ToggleSidebar() {
-	a.ShowSettings = false
-	a.flow.page = ""
-	a.SidebarHidden = !a.SidebarHidden
-	a.closeRepoMenu()
-}
-
-// ToggleDiff returns to the workspace if needed and toggles the right Changes panel.
-func (a *App) ToggleDiff() {
-	a.ShowSettings = false
-	a.flow.page = ""
-	a.toggleDiffPanel()
 }
 
 // EffectiveFontSize returns the normalized base UI font size in [11, 18].
@@ -1765,23 +1781,8 @@ func (a *App) View() {
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
-			return
-		}
-		a.SidebarHidden = !a.SidebarHidden
-		a.closeRepoMenu()
-		a.closeSessionMenu()
-		a.markScreen()
-	})
-	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
-			return
-		}
-		a.toggleDiffPanel()
-		a.markScreen()
-		a.markDiff()
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyB, a.ToggleSidebar)
+	ui.Shortcut(ui.Cmd, ui.KeyD, a.ToggleDiffPanel)
 	openNewTab := func() {
 		if a.ShowOnboarding || a.ShowSettings {
 			return
@@ -2238,6 +2239,18 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	if t == nil || t.Team != nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
+	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
+	if goalCommand {
+		if len(atts) > 0 || len(refs) > 0 {
+			a.toast(a.t("goal.textOnly"))
+			return
+		}
+		// Claude reports terminal-only commands after reading its first prompt.
+		if t.Provider == ProviderClaude && t.AvailableCommands != nil && !t.supportsGoal() {
+			a.toast(a.t("goal.tuiOnly"))
+			return
+		}
+	}
 	a.setThreadUnread(t, false)
 	if tab.edit != nil {
 		a.sendMessageEdit(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts})
@@ -2246,12 +2259,19 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
 	tab.Attachments = nil
+	if goalCommand && t.Provider == ProviderCodex {
+		a.sendGoalCommand(tab, t, text)
+		return
+	}
 	a.sendOrQueuePrompt(tab, t, text, refs, atts)
 }
 
 func (a *App) sendOrQueuePrompt(tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
 	if busy, _ := threadActiveRun(t); busy {
 		if t.monitoringTasks() && a.continueWithTasks(tab, t, QueuedMessage{Text: text, QuotedRefs: refs, Attachments: atts}) {
+			return
+		}
+		if t.goalActionPending(t.goalControlKey(text)) {
 			return
 		}
 		a.enqueueMessage(t, QueuedMessage{
@@ -2278,7 +2298,8 @@ func (a *App) publishQueue(t *Thread) {
 // steerMessageInTab interrupts the active turn on tab's thread (when busy) and
 // immediately sends the composer draft as the next turn.
 func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
-	if tab.pendingSwitch != nil || tab.edit != nil {
+	t := a.threadByID(tab.ThreadID)
+	if tab.pendingSwitch != nil || tab.edit != nil || t != nil && agent.IsGoalCommand(agent.Provider(t.Provider), tab.ComposerInput) {
 		a.sendMessageInTab(pane, tab)
 		return
 	}
@@ -2290,7 +2311,6 @@ func (a *App) steerMessageInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	a.focusPane(pane)
-	t := a.threadByID(tab.ThreadID)
 	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
@@ -2326,9 +2346,13 @@ func (a *App) steerQueuedMessage(pane *ChatPane, tab *ChatTab, t *Thread, idx in
 	}
 	a.setThreadUnread(t, false)
 	qm := t.Queue[idx]
+	busy, liveMsg := threadActiveRun(t)
+	if busy && agent.IsGoalCommand(agent.Provider(t.Provider), qm.Text) {
+		return false
+	}
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
-	if busy, liveMsg := threadActiveRun(t); busy {
+	if busy {
 		if t.background != nil {
 			a.steerBackgroundRun(t, qm)
 			return true
@@ -2711,6 +2735,10 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 		return
 	}
 	model := a.syncBlankAgent(tab)
+	if agent.IsGoalCommand(agent.Provider(model.Provider), prompt) && len(atts) > 0 {
+		a.toast(a.t("goal.textOnly"))
+		return
+	}
 	if model.Provider == "" {
 		a.toast(a.agentUnavailableLabel(""))
 		return

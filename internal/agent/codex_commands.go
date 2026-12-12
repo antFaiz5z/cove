@@ -45,6 +45,8 @@ func codexSlashTurn(req RunRequest, sessionID string, skills map[string]codexSki
 	name, args := SplitSlashCommand(req.Prompt)
 	if len(req.Images) == 0 {
 		switch name {
+		case "goal":
+			return codexGoalRequest(args, sessionID)
 		case "compact":
 			if args == "" {
 				return "thread/compact/start", map[string]any{"threadId": sessionID}

@@ -460,6 +460,13 @@ type Thread struct {
 	ContextWindowID   string
 	ContextOptions    *agent.ContextWindowConfig
 	AvailableCommands []agent.SlashCommand
+	goal              *agent.Goal
+	goalAt            time.Time
+	pendingGoal       string
+	goalRev           *ui.Signal[int]
+	resumeOnQuota     bool
+	goalUnsupported   bool
+	goalFallback      string
 	ContextUsed       int
 	ContextWindow     int
 	Status            ThreadStatus

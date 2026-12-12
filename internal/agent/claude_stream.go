@@ -217,7 +217,7 @@ func startClaudeStreamWithArgs(
 			}
 		}
 
-		parseLine := newClaudeParser()
+		parseLine := claudeParserForSession(req)
 
 		handleControlRequest := func(cr claudeControlRequest) {
 			if cr.RequestID == "" {

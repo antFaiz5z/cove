@@ -24,7 +24,7 @@ func TestPiModelPicker(t *testing.T) {
 			t.Fatal(err)
 		}
 		tester.Advance(300 * time.Millisecond)
-		if err := tester.Click("Pi"); err != nil {
+		if err := tester.Click("Pi ›"); err != nil {
 			t.Fatal(err)
 		}
 		tester.Advance(300 * time.Millisecond)

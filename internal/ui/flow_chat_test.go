@@ -528,3 +528,35 @@ func TestTeamWorkerMention(t *testing.T) {
 		t.Fatal("mention assigned to a removed worker")
 	}
 }
+
+func TestTeamGoalDraftSwitch(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	tab := a.openBlankTab(a.focusedPane())
+	tab.NewProvider = ProviderCodex
+	a.EnabledAgents[ProviderCodex] = true
+	a.Sync()
+	tt.Frame()
+	editor, ok := tt.Find(a.t("blank.placeholder"))
+	if !ok {
+		t.Fatal("missing editor")
+	}
+	tt.ClickAt(editor.Center())
+	tt.Type("/goal Verify sample")
+	tt.Frame()
+	for _, tc := range []struct{ mode, visible string }{
+		{"multi", "/goal Verify sample"},
+		{"single", "Verify sample"},
+	} {
+		if err := tt.Click(a.t("team." + tc.mode)); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.ClickAt(editor.Center())
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Key(ui.Cmd, ui.KeyC)
+		if got := tt.Clipboard(); got != tc.visible || tab.NewPrompt != "/goal Verify sample" {
+			t.Errorf("%s: editor %q, want %q, full draft %q", tc.mode, got, tc.visible, tab.NewPrompt)
+		}
+	}
+}

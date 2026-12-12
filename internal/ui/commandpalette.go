@@ -151,24 +151,14 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			labelKey: "cmdPalette.toggleSidebar",
 			shortcut: "⌘B",
 			icon:     icons.panelLeft,
-			run: func() {
-				a.ShowSettings = false
-				a.flow.page = ""
-				a.SidebarHidden = !a.SidebarHidden
-				a.Sync()
-			},
+			run:      a.ToggleSidebar,
 		},
 		{
 			id:       "act-toggle-diff",
 			labelKey: "cmdPalette.toggleDiff",
 			shortcut: "⌘D",
 			icon:     icons.file,
-			run: func() {
-				a.ShowSettings = false
-				a.flow.page = ""
-				a.toggleDiffPanel()
-				a.Sync()
-			},
+			run:      a.ToggleDiffPanel,
 		},
 		{
 			id:       "act-toggle-split",

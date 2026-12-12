@@ -342,3 +342,26 @@ func TestTextShimmerSweepsHighlightAcrossFrames(t *testing.T) {
 	}
 	checkCleanSignals(t, tester)
 }
+
+func TestMenuItemPreservesShortcutWidth(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		pal := NewPalette(dark)
+		width := func(label string) float32 {
+			tt := ui.NewTester(func() {
+				ui.Current().SetTheme(UITheme(pal))
+				ui.Column().Style(s.Width(240)).Children(func() {
+					MenuItem(pal, "sample", nil, label, "Ctrl+Shift+T", nil)
+				})
+			}, 240, 80)
+			r, ok := tt.Find("Ctrl+Shift+T")
+			if !ok {
+				t.Fatal("missing shortcut")
+			}
+			return r.W
+		}
+		want := width("Short")
+		if got := width("A very long example menu label that must truncate"); got != want {
+			t.Errorf("shortcut width shrank from %v to %v", want, got)
+		}
+	}
+}

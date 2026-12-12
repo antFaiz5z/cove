@@ -344,6 +344,13 @@ func (a *App) steerBackgroundRun(th *Thread, prompt QueuedMessage) {
 				return
 			}
 			delete(run.steering, id)
+			if codexGoalCommand(th, prompt.Text) {
+				if th.background == run {
+					th.finishGoalControl(th.goalControlKey(prompt.Text))
+				}
+				a.pendingToast = a.t("goal.failed")
+				return
+			}
 			if errors.Is(err, remote.ErrDesktopActionUnavailable) || errors.Is(err, remote.ErrDesktopRunMissing) {
 				if monitoring && th.background == run {
 					if prompt.ID == "" {
@@ -380,6 +387,13 @@ func (a *App) steerBackgroundRun(th *Thread, prompt QueuedMessage) {
 func (a *App) applyBackgroundSteer(th *Thread, run *backgroundRun, steer remote.DesktopSteer) {
 	// Steering advances the reply, but the provider may still need a decision
 	// on a tool approval or question from an earlier reply in this run.
+	if codexGoalCommand(th, steer.Text) {
+		if th.background == run {
+			th.finishGoalControl(th.goalControlKey(steer.Text))
+		}
+		delete(run.steering, steer.ID)
+		return
+	}
 	th.runningMessage.finishOutput()
 	prompt := run.steering[steer.ID]
 	delete(run.steering, steer.ID)

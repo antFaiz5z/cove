@@ -93,10 +93,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+B",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() {
-							app.ToggleSidebar()
-							app.Sync()
-						})
+						app.Win.Update(app.ToggleSidebar)
 					}
 				},
 			},
@@ -105,10 +102,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+D",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() {
-							app.ToggleDiff()
-							app.Sync()
-						})
+						app.Win.Update(app.ToggleDiffPanel)
 					}
 				},
 			},

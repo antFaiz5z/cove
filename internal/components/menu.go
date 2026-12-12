@@ -103,6 +103,7 @@ func MenuItem(pal Palette, key string, icon *ui.SVG, label, shortcut string, onH
 		s.Padding(7, 10),
 		s.Radius(8),
 		s.Justify(s.SpaceBetween),
+		s.Gap(6),
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.SurfaceHover)),
@@ -117,14 +118,14 @@ func MenuItem(pal Palette, key string, icon *ui.SVG, label, shortcut string, onH
 		})
 	}
 	row.Children(func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 			if icon != nil {
-				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(pal.TextSecondary))
+				ui.Icon(icon).Style(s.FontSize(14), s.NoShrink(true), s.TextColor(pal.TextSecondary))
 			}
-			ui.Text(label).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true))
+			ui.Text(label).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 		})
 		if shortcut != "" {
-			ui.Text(shortcut).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			ui.Text(shortcut).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
 	return row

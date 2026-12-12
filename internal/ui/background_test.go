@@ -346,3 +346,21 @@ func TestBackgroundChatResubmitsPendingStartAfterReopen(t *testing.T) {
 		t.Fatal("waiting for recovered run completion")
 	}
 }
+
+func TestBackgroundGoalAcknowledgement(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	run := &backgroundRun{steering: map[string]QueuedMessage{
+		"old": {Text: "/goal pause"}, "current": {Text: "/goal resume"},
+	}}
+	th := &Thread{ID: "mock", Provider: ProviderCodex, background: run, pendingGoal: "goal.resume"}
+	a.applyBackgroundSteer(th, run, remote.DesktopSteer{ID: "old", Text: "/goal pause"})
+	if th.pendingGoal != "goal.resume" || len(run.steering) != 1 {
+		t.Error("a late pause acknowledgement unlocked resume")
+	}
+	a.applyBackgroundSteer(th, run, remote.DesktopSteer{ID: "current", Text: "/goal resume"})
+	if th.pendingGoal != "" || len(run.steering) != 0 {
+		t.Error("current action is still pending")
+	}
+}

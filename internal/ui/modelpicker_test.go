@@ -11,6 +11,33 @@ import (
 	"cove/internal/config"
 )
 
+func TestBlankModelPickerColumns(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	defer app.Close()
+	tester.Resize(880, 580)
+	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true, ProviderAntigravity: true, ProviderOpenCode: true}
+	app.Sync()
+	tester.Frame()
+	for _, label := range []string{"新建", "Claude ▾", "Antigravity ›"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Advance(300 * time.Millisecond)
+	}
+	first, okFirst := tester.Find("Claude ›")
+	selected, okSelected := tester.Find("Antigravity ›")
+	model, okModel := tester.Find("Gemini 4 Neon")
+	if !okFirst || !okSelected || !okModel || first.X != selected.X || first.Y >= selected.Y || selected.X+selected.W >= model.X {
+		t.Fatalf("expected agents down the left and models on the right, got %+v, %+v, %+v", first, selected, model)
+	}
+	if tester.HasText(app.t("model.newAgentChat")) || app.activeTab().NewProvider != ProviderClaude {
+		t.Fatal("browsing agents in a blank tab should not offer handoff or commit a selection")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "blank-model-picker-compact.png"), tester.Image())
+	}
+}
+
 func TestModelPickerStaysInPlaceWhenSwitchingAgents(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	app.EnabledAgents = map[Provider]bool{ProviderClaude: true, ProviderCodex: true, ProviderOpenCode: true}
@@ -603,7 +630,7 @@ func TestModelPickersShowDetectedAgents(t *testing.T) {
 			}
 			frameUntil(t, tester, "the detected Agent's model list", func() bool { return tester.HasText("Mock Model") })
 			for _, label := range []string{"Claude", "Antigravity", "OpenCode", "Hermes", "ZCode"} {
-				if _, found := tester.Find(label); found {
+				if tester.HasExactText(label) || tester.HasExactText(label+" ›") {
 					t.Errorf("found a selector for undetected Agent %s", label)
 				}
 			}
