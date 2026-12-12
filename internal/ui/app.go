@@ -1981,6 +1981,9 @@ func (a *App) renderToastViewport(pal components.Palette) {
 					case a.sig.showSettings.Get():
 						topPad = 18
 						leftPad = 240
+					case a.sig.flowPage.Get() != "":
+						topPad = 18
+						leftPad = flowRailWidth
 					default:
 						topPad = 96
 						winBounds := a.currentWinBounds()
@@ -1994,7 +1997,9 @@ func (a *App) renderToastViewport(pal components.Palette) {
 							leftPad = max(0, chatBounds.X)
 							rightPad = max(0, winBounds.W-(chatBounds.X+chatBounds.W))
 						} else if !a.sig.sidebarHidden.Get() {
-							leftPad = a.sig.sidebarWidth.Get()
+							leftPad = flowRailWidth + a.sig.sidebarWidth.Get()
+						} else {
+							leftPad = flowRailWidth
 						}
 					}
 					return style.Of(style.Top(topPad), style.Left(leftPad), style.Right(rightPad))

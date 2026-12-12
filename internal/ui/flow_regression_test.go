@@ -740,3 +740,30 @@ func TestTeamFollowUpPersistsRolesAndMultilingualMentions(t *testing.T) {
 		t.Fatalf("startChatTeam did not persist updated roles/tester to source.Team: %+v", source.Team)
 	}
 }
+
+func TestFlowPageToastViewportPosition(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	tt.Frame()
+	a.goFlow("center")
+	a.toast("Workflow toast notice")
+	a.Sync()
+	tt.Frame()
+	rect, ok := tt.Find("Workflow toast notice")
+	if !ok {
+		t.Fatal("toast did not render on workflow page")
+	}
+	// On flow pages, toasts should sit near the top bar rather than workspace's 96px chat offset.
+	if rect.Y >= 60 {
+		t.Fatalf("toast on flow page used stale workspace vertical offset: Y=%v", rect.Y)
+	}
+	// tt.Find reports window-space coordinates while currentWinBounds/flowRailWidth are unzoomed DIPs.
+	zoom := float32(a.EffectiveFontSize()) / 13.0
+	winW := a.currentWinBounds().W * zoom
+	railW := float32(flowRailWidth) * zoom
+	wantCenter := (railW + winW) / 2
+	gotCenter := rect.X + rect.W/2
+	if diff := gotCenter - wantCenter; diff < -40 || diff > 40 {
+		t.Fatalf("toast on flow page not centered beside left rail: center=%v want~%v", gotCenter, wantCenter)
+	}
+}
