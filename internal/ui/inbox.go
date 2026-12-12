@@ -1,0 +1,318 @@
+package coveui
+
+import (
+	"strconv"
+	"strings"
+
+	"cove/internal/components"
+	"cove/internal/config"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// Idle threads can have long histories. Only active or waiting sessions can
+// own a live approval or question.
+func (th *Thread) inboxState() string {
+	if th.IsDemo {
+		return ""
+	}
+	// A live request changes the turn without rebuilding the sidebar.
+	unread := th.watchUnread()
+	if th.Status == StatusWaiting || th.runningMessage != nil {
+		if action := th.actionState(); action != "" {
+			return action
+		}
+	}
+	if unread {
+		return "unread"
+	}
+	return ""
+}
+
+func (a *App) hasInboxItems() bool {
+	a.sig.sidebarRev.Get()
+	for _, th := range a.Threads {
+		if th.inboxState() != "" {
+			return true
+		}
+	}
+	for _, f := range a.flow.runs {
+		if flowNeedsAction(a.flowStatus(f)) {
+			return true
+		}
+	}
+	return false
+}
+
+type inboxItem struct {
+	key, title, subtitle, state string
+	flow                        *config.Flow
+	thread                      *Thread
+}
+
+func (a *App) inboxItems() []inboxItem {
+	a.sig.sidebarRev.Get()
+	var actions, unread []inboxItem
+	covered := make(map[string]bool)
+	for _, f := range a.flow.runs {
+		state := a.flowStatus(f)
+		if !flowNeedsAction(state) {
+			continue
+		}
+		// A flow links to its step sessions. Count a gate once, even when
+		// the underlying conversation is also marked unread.
+		for i := range firstTask + len(f.Tasks) {
+			if step := stepAt(f, i); step.Running {
+				covered[step.ThreadID] = true
+			}
+		}
+		actions = append(actions, inboxItem{
+			key: "flow-" + f.ID, title: f.Goal, state: state,
+			subtitle: joinNotificationParts(a.t("flow.center"), a.flowProjectName(f), f.Base),
+			flow:     f,
+		})
+	}
+	for _, th := range a.Threads {
+		if covered[th.ID] {
+			continue
+		}
+		state := th.inboxState()
+		if state == "" {
+			continue
+		}
+		label := providerDisplayName(th.Provider)
+		location := a.threadNotificationLocation(th)
+		if th.isQuickChat() {
+			location = a.t("sidebar.quickChats")
+		}
+		title := a.threadNotificationTaskTitle(th, label)
+		if title == "" {
+			title = th.Title
+		}
+		if title == "" {
+			title = label
+		}
+		item := inboxItem{key: "chat-" + th.ID, title: title, state: state,
+			subtitle: joinNotificationParts(label, location), thread: th}
+		if state == "unread" {
+			unread = append(unread, item)
+		} else {
+			actions = append(actions, item)
+		}
+	}
+	return append(actions, unread...)
+}
+
+const (
+	inboxAll = iota
+	inboxApprovals
+	inboxFollowUp
+	inboxReview
+	inboxUnread
+)
+
+var inboxCategories = [...]struct {
+	label string
+	icon  *ui.SVG
+}{
+	inboxAll:       {"inbox.all", icons.inbox},
+	inboxApprovals: {"inbox.approvals", icons.hand},
+	inboxFollowUp:  {"inbox.followUp", icons.refresh},
+	inboxReview:    {"inbox.review", icons.checkCircle},
+	inboxUnread:    {"inbox.unread", icons.chatIcon},
+}
+
+func (item inboxItem) category() int {
+	switch item.state {
+	case "authorize", "confirm":
+		return inboxApprovals
+	case "accept", "merge", "ciPass":
+		return inboxReview
+	case "unread":
+		return inboxUnread
+	default:
+		return inboxFollowUp
+	}
+}
+
+func (a *App) renderInbox(p components.Palette) {
+	selected := a.flow.inboxCategory
+	collapsed := ui.NewSignal(false)
+	query := ui.NewSignal("")
+	items := ui.NewMemoFunc(a.inboxItems, nil)
+	hasItems := func() bool { return len(items.Get()) > 0 }
+	counts := ui.NewMemo(func() inboxCounts { return countInboxItems(items.Get()) })
+	ui.Watch(hasItems, func(available, _ bool) {
+		if !available {
+			query.Set("")
+		}
+	})
+	toggle := func() {
+		title := a.t("tab.toggleSidebarLabel")
+		components.IconButton(p, title, icons.panelLeft, false).Key("inbox-toggle").Tooltip(title).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
+	}
+	bar := s.Of(s.Height(52), s.NoShrink(true), s.Align(s.Center), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle))
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Show(func() bool { return !collapsed.Get() }, func() {
+			ui.Column().Key("inbox-sidebar").Style(s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage), s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+				ui.Row().DragWindow().Style(bar, s.Padding(0, 12, 0, 54)).Children(func() {
+					ui.Text(a.t("flow.inbox")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					toggle()
+				})
+				a.renderInboxCategories(p, counts, query)
+			})
+		})
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			ui.Row().DragWindow().Style(bar, s.Padding(0, 18)).Children(func() {
+				ui.Show(collapsed.Get, func() {
+					ui.Box().Style(s.Width(26))
+					toggle()
+				})
+				ui.Icon(icons.inbox).Style(s.FontSize(16), s.TextColor(p.TextSecondary))
+				ui.Text(a.t("flow.inbox")).Style(s.FontSize(14), s.TextColor(p.Text), s.Grow(1), s.SingleLine(true))
+				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("inbox-workspace").OnClick(func() { a.goFlow("") })
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Padding(34, 28, 20, 28)).Children(func() {
+				a.renderInboxHeading(p, counts, query)
+				ui.Box().Style(s.Height(24))
+				ui.Box().Style(s.Width(s.Fill), s.MaxWidth(720)).Children(func() { components.Divider(p) })
+				ui.Dynamic(func() {
+					a.renderInboxResults(p, items.Get(), query, selected.Get())
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderInboxHeading(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
+	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(720), s.Align(s.Center), s.Gap(14), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.Width(48), s.Height(48), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Icon(icons.inbox).Style(s.FontSize(24), s.TextColor(p.Text))
+		})
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Dynamic(func() {
+				current := a.flow.inboxCategory.Get()
+				title := a.t(inboxCategories[current].label)
+				ui.Text(title).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.Width(s.Fill))
+				count := counts.Get()[current]
+				ui.Text(a.tf("inbox.count", map[string]any{"count": count})).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
+			})
+		})
+		ui.Show(func() bool { return counts.Get()[inboxAll] > 0 }, func() {
+			ui.Box().Style(s.Width(s.Percent(44)), s.MaxWidth(272)).Children(func() {
+				components.SearchInput(p, query, a.t("inbox.search"), icons.search).Key("inbox-search")
+			})
+		})
+	})
+}
+
+type inboxCounts [len(inboxCategories)]int
+
+func countInboxItems(items []inboxItem) inboxCounts {
+	var counts inboxCounts
+	counts[inboxAll] = len(items)
+	for _, item := range items {
+		counts[item.category()]++
+	}
+	return counts
+}
+
+func (a *App) renderInboxCategories(p components.Palette, counts *ui.Memo[inboxCounts], query *ui.Signal[string]) {
+	selected := a.flow.inboxCategory
+	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 10), s.Gap(3)).Children(func() {
+		ui.Text(a.t("flow.attention")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Padding(0, 12, 6, 12))
+		for i, category := range inboxCategories {
+			if i == inboxUnread {
+				ui.Box().Style(s.Padding(8, 10), s.Width(s.Fill)).Children(func() { components.Divider(p) })
+			}
+			ui.Box().Key(category.label).Style(s.Width(s.Fill)).Children(func() {
+				components.NavItem(p, "nav-"+category.label, category.icon, a.t(category.label), func() bool { return selected.Get() == i }).Style(s.Padding(10, 36, 10, 12)).OnClick(func() {
+					selected.Set(i)
+					query.Set("")
+				})
+				ui.Dynamic(func() {
+					ui.Text(strconv.Itoa(counts.Get()[i])).PassThrough(true).Style(s.Position(s.Absolute), s.Right(12), s.Top(10), s.ZIndex(2), s.FontSize(12), s.TextColor(p.TextSecondary), s.FontFeatures(components.TabularNums))
+				})
+			})
+		}
+	})
+}
+
+func (a *App) renderInboxResults(p components.Palette, items []inboxItem, query *ui.Signal[string], category int) {
+	q := strings.ToLower(strings.TrimSpace(query.Get()))
+	var visible []inboxItem
+	for _, item := range items {
+		if category != inboxAll && item.category() != category {
+			continue
+		}
+		if q != "" {
+			if item.flow != nil {
+				if !a.flowMatches(item.flow, q) {
+					continue
+				}
+			} else if !strings.Contains(strings.ToLower(item.title+" "+item.thread.Title+" "+item.subtitle+" "+item.thread.Branch), q) {
+				continue
+			}
+		}
+		visible = append(visible, item)
+	}
+	if len(visible) > 0 {
+		ui.ScrollView().Key("inbox-list-"+strconv.Itoa(category)).Style(s.Width(s.Fill), s.MaxWidth(720), s.Grow(1), s.MinHeight(0)).Children(func() {
+			for _, item := range visible {
+				a.renderInboxItem(p, item)
+			}
+		})
+		return
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Justify(s.Center), s.Align(s.Center), s.Padding(0, 0, 64, 0), s.Gap(10)).Children(func() {
+		if q != "" {
+			ui.Icon(icons.search).Style(s.FontSize(24), s.TextColor(p.TextMuted))
+			flowLabel(p, a.t("inbox.noResults"))
+			components.SecondaryButton(p, a.t("flow.clear"), nil).OnClick(func() { query.Set("") })
+			return
+		}
+		ui.Icon(icons.inboxClear).Style(s.TextColor(p.TextMuted), s.FontSize(40))
+		if category != inboxAll {
+			flowLabel(p, a.t("inbox.categoryEmpty"))
+			components.SecondaryButton(p, a.t("inbox.showAll"), nil).OnClick(func() { a.flow.inboxCategory.Set(inboxAll) })
+			return
+		}
+		ui.Text(a.t("inbox.empty")).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+		ui.Text(a.t("inbox.hint")).Style(s.MaxWidth(440), s.FontSize(13), s.TextColor(p.TextSecondary), s.TextAlign(s.Center))
+		ui.Box().Style(s.Padding(8, 0, 0, 0)).Children(func() {
+			components.SecondaryButton(p, a.t("inbox.center"), icons.split).Key("inbox-center").OnClick(func() { a.goFlow("center") })
+		})
+	})
+}
+
+func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
+	row := ui.ButtonBase().Key(item.key).Label(item.title).Tooltip(item.title).Style(
+		s.Width(s.Fill), s.Padding(15, 10), s.Align(s.Center), s.Gap(12), s.Radius(8), s.Cursor(s.CursorPointer),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle), s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceHover)), components.HoverTransition,
+	).OnClick(func() {
+		if item.flow != nil {
+			a.showFlow(item.flow)
+		} else {
+			a.selectThread(item.thread.ID)
+		}
+	})
+	row.Children(func() {
+		if item.thread != nil {
+			renderProviderIcon(item.thread.Provider, 17, p)
+		} else {
+			ui.Icon(icons.split).Style(s.FontSize(17), s.TextColor(p.TextSecondary))
+		}
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Text(item.title).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium))
+			ui.Text(item.subtitle).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.TextSecondary), s.FontSize(12))
+		})
+		if item.state == "unread" {
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(p.Unread))
+		} else {
+			color := flowStateColor(p, item.state)
+			components.Badge(color.Alpha(.11), color, a.t("flow."+item.state))
+		}
+		ui.Icon(icons.chevronR).Style(s.FontSize(13), s.TextColor(p.TextMuted))
+	})
+}

@@ -1015,6 +1015,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				a.markThreadUnreadAuto(th, true, true)
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+				a.flowTurnEnded(th, msg)
 				if a.NotifyComplete {
 					a.notifyThreadFailed(th, msg, err.Error())
 				}
@@ -1448,7 +1449,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.outcome = agent.TurnFailed
 		}
 		if ev.Err != "" {
-			msg.lastError = ev.Err
+			// CLIs may emit an actionable API error followed by a generic process exit.
+			if msg.lastError == "" || !strings.HasPrefix(ev.Err, "exit status ") {
+				msg.lastError = ev.Err
+			}
 			if msg.Text != "" {
 				msg.Text += "\n\n"
 			}
@@ -1545,6 +1549,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.dispatchQueuedMessage(nil, th, next)
 			return
 		}
+		a.flowTurnEnded(th, msg)
 		// Tool updates and Markdown choices only become interactive after streaming.
 		// The transcript resolver also filters out echoes of live questions.
 		var question *QuestionCardState
@@ -1738,6 +1743,9 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 	}
 	th.Status = StatusReady
 	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t("reply.agentStopped"))
+	if m != nil {
+		a.flowTurnEnded(th, m)
+	}
 	if !th.IsDemo {
 		a.savePreferences()
 	}

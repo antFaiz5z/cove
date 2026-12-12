@@ -306,12 +306,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						})
 					}
 				})
-				// Keep the popover anchor mounted when sidebar state refreshes.
-				a.renderQuotaPopover(pal)
-				components.IconButton(pal, a.t("settings.title"), icons.settings, false).OnClick(func() {
-					a.OpenSettings()
-					a.Sync()
-				})
+
 			})
 		})
 	})

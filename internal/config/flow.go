@@ -1,0 +1,58 @@
+package config
+
+// AgentRole is copied into an orchestration so later edits to the library do
+// not silently change the instructions or model of a running task.
+type AgentRole struct {
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	Prompt   string `json:"prompt,omitempty"`
+}
+
+type FlowStep struct {
+	Hold     string `json:"hold,omitempty"`
+	Problem  string `json:"problem,omitempty"`
+	Skipped  bool   `json:"skipped,omitempty"`
+	Backup   string `json:"backup,omitempty"`
+	Previous string `json:"previous,omitempty"`
+	ThreadID string `json:"thread_id,omitempty"`
+	Running  bool   `json:"running,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+}
+
+type FlowTask struct {
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	DependsOn  []string  `json:"depends_on,omitempty"`
+	Role       AgentRole `json:"role"`
+	Step       FlowStep  `json:"step"`
+	Integrated bool      `json:"integrated,omitempty"`
+}
+
+type Flow struct {
+	Parallel     int          `json:"parallel,omitempty"`
+	Fallback     string       `json:"fallback,omitempty"`
+	PRHead       string       `json:"pr_head,omitempty"`
+	PRNumber     int          `json:"pr_number,omitempty"`
+	PRRepo       string       `json:"pr_repo,omitempty"`
+	CheckCommand string       `json:"check_command,omitempty"`
+	CheckedSHA   string       `json:"checked_sha,omitempty"`
+	Tasks        []FlowTask   `json:"tasks,omitempty"`
+	RepairOwner  string       `json:"repair_owner,omitempty"`
+	Repairs      int          `json:"repairs,omitempty"`
+	ID           string       `json:"id"`
+	RepoID       string       `json:"repo_id"`
+	Base         string       `json:"base"`
+	Goal         string       `json:"goal"`
+	Source       string       `json:"source,omitempty"`
+	Roles        [4]AgentRole `json:"roles"`
+	Steps        [6]FlowStep  `json:"steps"`
+	State        string       `json:"state"`
+	Phase        string       `json:"phase,omitempty"`
+	Error        string       `json:"error,omitempty"`
+	Feedback     string       `json:"feedback,omitempty"`
+	BaseSHA      string       `json:"base_sha,omitempty"`
+	Reviewed     string       `json:"reviewed,omitempty"`
+	Archived     bool         `json:"archived,omitempty"`
+}

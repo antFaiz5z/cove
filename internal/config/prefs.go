@@ -222,6 +222,8 @@ type SavedSidebar struct {
 
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
+	AgentRoles        []AgentRole       `json:"agent_roles,omitempty"`
+	Flows             []Flow            `json:"flows,omitempty"`
 	Onboarded         bool              `json:"onboarded"`
 	Locale            string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
 	EnabledAgents     []string          `json:"enabled_agents"`

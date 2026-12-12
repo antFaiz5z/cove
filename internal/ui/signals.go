@@ -18,6 +18,8 @@ type appSignals struct {
 	inited         bool
 	streamFrame    *ui.FrameLoop
 	streamMessages map[*Message]streamUpdate
+	flowPage       *ui.Signal[string]
+	flowRev        *ui.Signal[int]
 
 	// Section revision signals for scoped ui.Dynamic regions.
 	screenRev     *ui.Signal[int]
@@ -104,6 +106,8 @@ func (a *App) ensureSignals() {
 	}
 	a.sig.inited = true
 
+	a.sig.flowPage = ui.NewSignal(a.flow.page)
+	a.sig.flowRev = ui.NewSignal(0)
 	a.sig.screenRev = ui.NewSignal(0)
 	a.sig.sidebarRev = ui.NewSignal(0)
 	a.sig.prRev = ui.NewSignal(0)
@@ -477,6 +481,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.locale, a.LocaleOverride)
 	setIfDiff(a.sig.showOnboarding, a.ShowOnboarding)
 	setIfDiff(a.sig.showSettings, a.ShowSettings)
+	setIfDiff(a.sig.flowPage, a.flow.page)
 	setIfDiff(a.sig.sidebarHidden, a.SidebarHidden)
 	if p := a.prs.panel; p != nil {
 		tab := a.activeTab()

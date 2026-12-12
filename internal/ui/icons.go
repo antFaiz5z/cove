@@ -54,6 +54,9 @@ type iconSet struct {
 	sliders      *ui.SVG
 	paletteIcon  *ui.SVG
 	bell         *ui.SVG
+	inboxClear   *ui.SVG
+	inbox        *ui.SVG
+	checkCircle  *ui.SVG
 	refresh      *ui.SVG
 	gauge        *ui.SVG
 	shield       *ui.SVG
@@ -93,6 +96,9 @@ func loadIcons() iconSet {
 		chevronsOut: mustSVG(`<svg viewBox="-6 -6 36 36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6-6 6 6m-12 6 6 6 6-6"/></svg>`),
 		chevronsIn:  mustSVG(`<svg viewBox="-6 -6 36 36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 6 6 6-6m-12 18 6-6 6 6"/></svg>`),
 
+		inbox:       mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l4-9h10l4 9v6H3z M3 13h5l2 3h4l2-3h5"/></svg>`),
+		checkCircle: mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12l3 3 6-6"/></svg>`),
+		inboxClear:  mustSVG(`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 13h-1a4 4 0 0 0-3.7 2.5L4 28v9a4 4 0 0 0 4 4h32a4 4 0 0 0 4-4v-9l-5.3-12.5A4 4 0 0 0 35 13h-1"/><path d="M4 28h11l3 5h12l3-5h11M17 13l5 5L32 7"/></svg>`),
 		// Cove "Worktree Fork" app emblem (Concept D): base commit node branching
 		// into 3 parallel multi-agent worktree lanes forming a subtle C-inlet.
 		// Shared userSpaceOnUse gradients keep rail-to-orb transitions seamless.

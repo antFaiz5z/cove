@@ -25,8 +25,15 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Key("quota-popover").Style(components.MenuSurface(pal), components.PopoverUpTransition,
 			s.Width(320), s.Padding(12), s.Gap(12)).Children(func() {
-			ui.Text(a.t("quota.title")).Style(s.Padding(0, 4), s.FontSize(14), s.FontWeight(components.WeightMedium),
-				s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.t("quota.title")).Style(s.Padding(0, 4), s.FontSize(14), s.FontWeight(components.WeightMedium),
+					s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+
+				ui.Dynamic(func() {
+					a.sig.settingsRev.Get()
+					components.GhostButton(pal, a.t("quota.refresh"), icons.refresh, pal.TextSecondary, false).Key("quota-popover-refresh").Disabled(!a.canRefreshQuota()).OnClick(func() { a.refreshAgentQuotas(true) })
+				})
+			})
 			ui.Dynamic(func() {
 				// Quota polling and tracking changes invalidate the settings and this view.
 				a.sig.settingsRev.Get()
@@ -68,6 +75,20 @@ func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {
 				ui.Text(model.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
 				ui.Text(status).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 			})
+			if installed && entry != nil && len(entry.reading.Windows) > 0 {
+				used := float64(0)
+				for _, w := range entry.reading.Windows {
+					used = max(used, w.UsedPercent)
+				}
+				color := pal.Success
+				if used >= 80 {
+					color = pal.Warning
+				}
+				if used >= 100 {
+					color = pal.Danger
+				}
+				ui.Text(a.tf("flow.remaining", map[string]any{"percent": max(0, 100-int(math.Round(used)))})).Style(s.TextColor(color), s.FontSize(11), s.NoShrink(true))
+			}
 		})
 		if installed && entry != nil && (len(entry.reading.Windows) > 0 || len(entry.reading.Details) > 0) {
 			components.Divider(pal)
@@ -172,7 +193,11 @@ func (a *App) renderQuotaWindow(pal components.Palette, key string, window agent
 				ui.Text(a.tf("quota.reset", map[string]any{"time": quotaLocalTime(window.ResetsAt)})).
 					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 			}
-			ui.Text(a.tf("quota.used", map[string]any{"percent": int(math.Round(used))})).
+			usage := a.tf("quota.used", map[string]any{"percent": int(math.Round(used))})
+			if used >= 100 {
+				usage = a.t("flow.exhausted")
+			}
+			ui.Text(usage).
 				Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fill), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 		})
 		ui.Box().Style(s.Width(s.Fill), s.Height(3), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {

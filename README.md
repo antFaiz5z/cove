@@ -39,6 +39,23 @@ Instead of juggling terminal tabs or risking branch conflicts when delegating ta
 - **Native Mobile Companion & Headless Daemon** — Pair **Cove Mobile** (native SwiftUI for iOS 18+ with Live Activities & Face ID, native Kotlin Jetpack Compose for Android 8.0+) via QR code over LAN, [Tailscale](docs/en/tailscale-setup.md), or a [self-hosted relay](docs/en/relay-setup.md) (`cove-serve relay`, no VPN required), or run `cove serve` headless on an always-on host.
 - **Polished Native UX & 8 Languages** — Light/Dark OKLCH themes, customizable UI/monospace fonts & zoom, SHA-256 verified in-app auto-updates, and full localization in **English**, **简体中文**, **繁體中文**, **日本語**, **한국어**, **Español**, **Français**, and **Deutsch**.
 
+## Desktop orchestration
+
+Use the [workflow board](assets/orchestration.png) to track parallel work. Open the [inbox](assets/inbox.png) to review approvals, follow-ups, acceptance requests and unread chats.
+
+1. Add a local Git repository with at least one commit and enable an installed, authenticated CLI in Settings. The gauge at the bottom of the rail shows usage for tracked providers.
+2. Open **Orchestration → New workflow**. Pick a local base branch and describe the goal and acceptance criteria. You can also start from the latest user message in a Git session. Assign the four positions to enabled agents or saved roles with their own model and instructions.
+3. Optionally enter a local check such as `go test ./...` for a trusted repository. Cove runs it in the integration checkout, splitting arguments on whitespace without shell quoting, pipes or redirection. Keep secrets out of saved commands.
+4. Choose **Plan first** for 1–12 proposed tasks, or **Plan manually** to write them yourself. **Start development** keeps the frontend/backend shortcut. In **Edit plan**, add, delete or reorder tasks, assign roles and toggle dependencies. Saving rejects cycles. Check the assignments before confirming.
+   - Each workflow runs up to two development tasks by default. Choose 1–12 slots. Ready tasks fill free slots in list order and each gets its own worktree. Pause to reassign. Rerun before integration. Only tasks without dependents can be skipped, and one task must remain in the batch. Skipped changes stay out of integration.
+   - Quota fallback is off by default. If enabled, a different provider can take over once per step after a quota or rate-limit error, in the same worktree. Only choose a provider allowed to receive the task context, role instructions and prior output.
+   - On restart, Cove reconnects to journaled background runs when available. Other unfinished tasks pause. Use **Resume** to continue in the original checkout with saved session context. Completed work is preserved. Commits and merges still require confirmation.
+5. Inspect each batch before confirming. Cove commits all non-ignored changes on each worker branch and merges them into an isolated checkout. Downstream work starts from the integrated commit. Resolve and commit any conflicts in that checkout before retrying.
+6. After the last batch, a configured local check must exit successfully within 15 minutes. The coordinator then tests and the reviewer inspects the changes. Both must explicitly report success. Agent findings with a known owner can trigger up to two automatic repair turns. Confirm each repair commit to rerun verification. For failed local checks or CI, select the task and describe the failure to request changes.
+7. After acceptance, keep the branch or fast-forward a clean local base to the reviewed commit. For a GitHub.com origin and authenticated `gh`, check the target and title before confirming **Push and create PR**. Use **Refresh CI** for manual updates. Confirm a merge only when GitHub reports a clean, passing PR matching the reviewed commit. If GitHub reports no checks, refresh later or inspect the PR on GitHub. Reviewed and accepted CI fixes can be pushed to the original PR.
+
+Roles and workflows are stored in local preferences. The coordinator receives role names and IDs. Selected CLIs receive the goal, role instructions and relevant upstream outputs. Cancellation and archival preserve worktrees and branches. Open **All states → Archived** to inspect and confirm individual worktree removals.
+
 ## Supported Coding Agents
 
 Cove wraps your existing local agent CLIs — bring your own accounts, keys, and subscriptions:

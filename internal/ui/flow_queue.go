@@ -1,0 +1,218 @@
+package coveui
+
+import (
+	"context"
+	"regexp"
+	"slices"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+)
+
+func workerLimit(f *config.Flow) int {
+	if f.Parallel < 1 {
+		return 2
+	}
+	return min(12, f.Parallel)
+}
+
+func workerFinished(s *config.FlowStep) bool { return s.Done || s.Skipped }
+
+func batchComplete(f *config.Flow) bool {
+	wave := readyWorkers(f)
+	return len(wave) > 0 && !slices.ContainsFunc(wave, func(i int) bool { return !workerFinished(stepAt(f, i)) })
+}
+
+func editableWorker(f *config.Flow, i int) bool {
+	if f.Archived || f.Phase != "build" || !slices.Contains(readyWorkers(f), i) {
+		return false
+	}
+	switch f.State {
+	case "build", "paused", "failed", "quota", "integrate":
+		return true
+	}
+	return false
+}
+
+func canSkipWorker(f *config.Flow, i int) bool {
+	if !editableWorker(f, i) || stepAt(f, i).Running || workerFinished(stepAt(f, i)) {
+		return false
+	}
+	for _, t := range f.Tasks {
+		if slices.Contains(t.DependsOn, workerID(f, i)) {
+			return false
+		}
+	}
+	// Keep at least one real contribution in each integration batch.
+	return slices.ContainsFunc(readyWorkers(f), func(j int) bool { return j != i && !stepAt(f, j).Skipped })
+}
+
+func (a *App) skipWorker(f *config.Flow, i int) {
+	if !canSkipWorker(f, i) {
+		return
+	}
+	step := stepAt(f, i)
+	step.Skipped = true
+	step.Hold, step.Problem = "", ""
+	a.scheduleWorkers(f)
+}
+
+func (a *App) pauseWorker(f *config.Flow, i int) {
+	if !editableWorker(f, i) {
+		return
+	}
+	step := stepAt(f, i)
+	if workerFinished(step) || step.Hold != "" {
+		return
+	}
+	step.Hold = "paused"
+	if step.Running {
+		step.Running = false
+		step.Previous = step.ThreadID
+		a.stopWorker(step)
+	}
+	a.scheduleWorkers(f)
+}
+
+func (a *App) stopWorker(s *config.FlowStep) {
+	if a.flow.launches[s] != nil {
+		delete(a.flow.launches, s)
+		return
+	}
+	if th := a.threadByID(s.ThreadID); th != nil && th.RunHandle != nil {
+		a.stopThreadRun(th, th.runningMessage)
+	}
+}
+
+func (a *App) resumeWorker(f *config.Flow, i int) {
+	if !editableWorker(f, i) {
+		return
+	}
+	step := stepAt(f, i)
+	if step.Running {
+		return
+	}
+	if th := a.threadByID(step.ThreadID); th != nil && (th.RunHandle != nil || th.pendingApproval() != nil || a.isRemovingWorktree(th)) {
+		a.toast(a.t("confirm.worktreeBusy"))
+		return
+	}
+	step.Done, step.Skipped = false, false
+	step.Hold, step.Problem = "", ""
+	if step.ThreadID == "" && !flowRunning(f) {
+		a.startFlow(f, "build")
+		return
+	}
+	a.scheduleWorkers(f)
+}
+
+// Worktrees for the whole batch are prepared together. Only occupy a slot
+// while validating or running a job, and refill it as soon as a sibling ends.
+func (a *App) scheduleWorkers(f *config.Flow) {
+	if f.State == "cancelled" || f.Archived || a.flow.closed {
+		return
+	}
+	wave := readyWorkers(f)
+	slots := workerLimit(f)
+	for _, i := range wave {
+		if stepAt(f, i).Running {
+			slots--
+		}
+	}
+	f.State, f.Error = "build", ""
+	for _, i := range wave {
+		s := stepAt(f, i)
+		if s.Running || workerFinished(s) || s.Hold != "" || slots <= 0 {
+			continue
+		}
+		repo := a.repoByID(f.RepoID)
+		tree := a.flowCheckout(f, i)
+		if tree.Path == "" || repo == nil {
+			s.Hold, s.Problem = "failed", a.t("flow.missing")
+			continue
+		}
+		root := repo.Path
+		s.Running = true
+		slots--
+		// An old validation can return after pause and immediate resume.
+		if a.flow.launches == nil {
+			a.flow.launches = map[*config.FlowStep]*int{}
+		}
+		ticket := new(int)
+		a.flow.launches[s] = ticket
+		go func() {
+			err := tree.Validate(context.Background(), root)
+			a.runOnUI(func() {
+				if a.flow.closed || a.flow.launches[s] != ticket {
+					return
+				}
+				delete(a.flow.launches, s)
+				th := a.threadByID(s.ThreadID)
+				switch {
+				case err != nil:
+					s.Problem = err.Error()
+				case th == nil || a.flowCheckout(f, i) != tree:
+					s.Problem = a.t("flow.missing")
+				case th.RunHandle != nil || th.pendingApproval() != nil || a.isRemovingWorktree(th):
+					s.Problem = a.t("confirm.worktreeBusy")
+				case a.Runner == nil || !a.canSelectAgent(Provider(stepRole(f, i).Provider)):
+					s.Problem = a.t("flow.agentRequired")
+				default:
+					th = a.flowThread(f, i, tree)
+					a.dispatchPromptToThread(nil, th, a.flowPrompt(f, i), nil, nil)
+					a.flowChanged()
+					return
+				}
+				s.Running = false
+				s.Hold = "failed"
+				a.scheduleWorkers(f)
+			})
+		}()
+	}
+	if batchComplete(f) {
+		f.State = "integrate"
+	} else if !flowRunning(f) {
+		for _, i := range wave {
+			s := stepAt(f, i)
+			if s.Hold != "" && (f.State == "build" || f.State == "paused") {
+				f.State, f.Error = s.Hold, s.Problem
+			}
+		}
+	}
+	a.flowChanged()
+}
+
+var quotaStatus = regexp.MustCompile(`(?i)\b(?:http|status|error|rejected|code)[ :()=]*429\b|^429\b|\bquota\b|\brate[ _-]?limit|usage limit|额度|配额|too many requests`)
+
+func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
+	s := stepAt(f, i)
+	reason := m.lastError
+	if reason == "" {
+		reason = m.Text
+	}
+	state := "failed"
+
+	if m.outcome == agent.TurnCancelled || m.outcome == agent.TurnInterrupted {
+		state = "paused"
+		s.Previous = s.ThreadID
+	} else if quotaStatus.MatchString(reason) {
+		state = "quota"
+		// Only the explicitly selected provider may receive a handoff, once.
+		if f.Fallback != "" && s.Backup == "" && f.Fallback != stepRole(f, i).Provider && a.canSelectAgent(Provider(f.Fallback)) {
+			s.Backup = f.Fallback
+			s.Previous = s.ThreadID
+			if f.Phase == "build" {
+				a.scheduleWorkers(f)
+			} else {
+				a.startFlow(f, f.Phase)
+			}
+			return
+		}
+	}
+	if f.Phase == "build" {
+		s.Hold, s.Problem = state, reason
+		a.scheduleWorkers(f)
+		return
+	}
+	f.State, f.Error = state, reason
+	a.flowChanged()
+}

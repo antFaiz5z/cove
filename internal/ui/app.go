@@ -35,6 +35,7 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
+	flow         flowWorkspace
 	Win          *mygo.Window
 	windowActive ui.Reader[bool]
 
@@ -680,6 +681,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.restorePaneLayout(p.ChatLayout)
 		}
 	}
+	a.restoreFlows(p)
 	if repairedIDs {
 		a.savePreferences()
 	}
@@ -1050,6 +1052,8 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	backgroundRuns := a.BackgroundRuns
 	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
+		AgentRoles:        slices.Clone(a.flow.roles),
+		Flows:             a.savedFlows(),
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
 		EnabledAgents:     enabled,
@@ -1296,6 +1300,7 @@ func (a *App) toggleLocale() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
+	a.flow.page = ""
 	a.toggleSplitPane()
 }
 
@@ -1431,6 +1436,10 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.flow.closed = true
+	for _, cancel := range a.flow.checks {
+		cancel()
+	}
 	if a.background.disconnect != nil {
 		a.background.disconnect()
 	}
@@ -1735,7 +1744,7 @@ func (a *App) View() {
 	})
 
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		a.SidebarHidden = !a.SidebarHidden
@@ -1744,7 +1753,7 @@ func (a *App) View() {
 		a.markScreen()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		a.toggleDiffPanel()
@@ -1761,7 +1770,7 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		p := a.focusedPane()
@@ -1769,7 +1778,7 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		p := a.focusedPane()
@@ -1779,21 +1788,21 @@ func (a *App) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		a.toggleSplitPane()
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-		if a.ShowOnboarding || a.ShowSettings || !a.canNavBack() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" || !a.canNavBack() {
 			return
 		}
 		a.navBack()
 		a.markTabs()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, func() {
-		if a.ShowOnboarding || a.ShowSettings || !a.canNavForward() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" || !a.canNavForward() {
 			return
 		}
 		a.navForward()
@@ -1803,7 +1812,7 @@ func (a *App) View() {
 	for i, key := range tabNumKeys {
 		idx := i
 		ui.Shortcut(ui.Cmd, key, func() {
-			if a.ShowOnboarding || a.ShowSettings {
+			if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 				return
 			}
 			p := a.focusedPane()
@@ -1820,7 +1829,7 @@ func (a *App) View() {
 		})
 	}
 	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		if tab := a.activeTab(); tab != nil {
@@ -1852,7 +1861,7 @@ func (a *App) View() {
 		if a.sig.showSettings.Get() {
 			return "settings:" + loc + ":" + winLoc
 		}
-		return "workspace:" + loc + ":" + winLoc
+		return "workspace:" + a.sig.flowPage.Get() + ":" + loc + ":" + winLoc
 	}
 
 	fontKey := func() string {
@@ -1869,15 +1878,24 @@ func (a *App) View() {
 				case strings.HasPrefix(mode, "settings:"):
 					a.renderSettingsPage(activePal)
 				default:
-					ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
-						func() { a.renderMainArea(activePal) },
-						func() {
-							ui.Split(a.sig.sidebarWidth,
-								func() { a.renderSidebar(activePal) },
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						a.renderFlowRail(activePal)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+							if a.flow.page != "" {
+								a.renderFlowPage(activePal)
+								return
+							}
+							ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
 								func() { a.renderMainArea(activePal) },
-							).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
-						},
-					)
+								func() {
+									ui.Split(a.sig.sidebarWidth,
+										func() { a.renderSidebar(activePal) },
+										func() { a.renderMainArea(activePal) },
+									).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
+								},
+							)
+						})
+					})
 				}
 			})
 
