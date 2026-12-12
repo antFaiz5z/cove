@@ -62,6 +62,7 @@ func (a *App) setBackgroundRuns(on bool) {
 // The current setting applies at submission time, so previously submitted turns still reconnect.
 func (a *App) ResumeBackgroundRuns() {
 	if a.background.client == nil {
+		a.pauseUnattachedFlowRuns()
 		return
 	}
 	for _, th := range a.Threads {
@@ -81,6 +82,7 @@ func (a *App) ResumeBackgroundRuns() {
 			break
 		}
 	}
+	a.pauseUnattachedFlowRuns()
 }
 
 func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {

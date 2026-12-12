@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"strings"
 	"time"
 
 	"cove/internal/agent"
@@ -24,7 +25,7 @@ func (a *App) verifyFlow(f *config.Flow) {
 		return
 	}
 	tree, root, command := a.flowCheckout(f, flowPlan), repo.Path, f.CheckCommand
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(a.flowCtx(), 15*time.Minute)
 	if a.flow.checks == nil {
 		a.flow.checks = map[*config.Flow]context.CancelFunc{}
 	}
@@ -51,7 +52,11 @@ func (a *App) verifyFlow(f *config.Flow) {
 			delete(a.flow.checks, f)
 			if err != nil {
 				var exit *exec.ExitError
-				f.Error = err.Error() + "\n" + output
+				f.Error = strings.TrimSpace(err.Error() + "\n" + output)
+				if a.flow.verifyErrors == nil {
+					a.flow.verifyErrors = map[*config.Flow]string{}
+				}
+				a.flow.verifyErrors[f] = strings.TrimSpace(command + "\n" + f.Error)
 				f.State = "verify"
 				if errors.As(err, &exit) {
 					f.State = "revise"
@@ -59,6 +64,7 @@ func (a *App) verifyFlow(f *config.Flow) {
 				a.flowTransition(f)
 				return
 			}
+			delete(a.flow.verifyErrors, f)
 			f.CheckedSHA = rev
 			f.State = "verify"
 			a.startFlow(f, "test")

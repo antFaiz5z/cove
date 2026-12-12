@@ -24,7 +24,16 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 	if action == "publish" && f.State != "merge" || action == "mergePR" && f.State != "ciPass" {
 		return
 	}
-	d := git.Delivery{Root: repo.Path, Repo: repo.RemoteSlug, Base: f.Base, Tree: a.flowCheckout(f, 0), SHA: f.Reviewed, Previous: f.PRHead, Title: strings.TrimSpace(a.flow.prTitle.Peek()), Number: f.PRNumber}
+	d := git.Delivery{
+		Root:     repo.Path,
+		Repo:     repo.RemoteSlug,
+		Base:     f.Base,
+		Tree:     a.flowCheckout(f, 0),
+		SHA:      f.Reviewed,
+		Previous: f.PRHead,
+		Title:    strings.TrimSpace(a.flowPRTitle(f).Peek()),
+		Number:   f.PRNumber,
+	}
 	if action == "publish" && d.Number == 0 && d.Title == "" {
 		a.toast(a.t("flow.prTitle"))
 		return
@@ -34,8 +43,8 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 	}
 	f.State, f.Phase, f.Error = "delivering", "merge", ""
 	a.flowTransition(f)
+	ctx, cancel := context.WithTimeout(a.flowCtx(), 2*time.Minute)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		number, state, err := d.Run(ctx, action)
 		a.runOnUI(func() {
@@ -77,7 +86,7 @@ func (a *App) renderFlowDelivery(p components.Palette, f *config.Flow, state str
 	}
 	components.Inset(p).Style(s.Padding(12), s.Gap(8)).Children(func() {
 		flowLabel(p, repo.RemoteSlug+" · "+a.flowCheckout(f, 0).Branch+" → "+f.Base+" · "+truncateRunes(f.Reviewed, 10))
-		components.TextField(p, "pr-title-"+f.ID, a.flow.prTitle, a.t("flow.prTitle"))
+		components.TextField(p, "pr-title-"+f.ID, a.flowPRTitle(f), a.t("flow.prTitle"))
 		a.flowConfirm(p, "publish-"+f.ID, a.t("flow.publish"), func() { a.deliverFlow(f, "publish") })
 	})
 }

@@ -11,6 +11,14 @@ import (
 )
 
 func (a *App) flowConfirm(p components.Palette, key, label string, action func()) {
+	a.flowConfirmStyled(p, key, label, false, action)
+}
+
+func (a *App) flowConfirmPrimary(p components.Palette, key, label string, action func()) {
+	a.flowConfirmStyled(p, key, label, true, action)
+}
+
+func (a *App) flowConfirmStyled(p components.Palette, key, label string, primary bool, action func()) {
 	ui.Dynamic(func() {
 		a.sig.sidebarRev.Get()
 		armed := a.isConfirmArmed(key)
@@ -18,7 +26,13 @@ func (a *App) flowConfirm(p components.Palette, key, label string, action func()
 		if armed {
 			text = a.t("flow.confirmAction") + " · " + label
 		}
-		components.SecondaryButton(p, text, nil).Key(key).OnClick(func() {
+		var btn ui.Element
+		if primary || armed {
+			btn = components.PrimaryButton(p, text, nil)
+		} else {
+			btn = components.SecondaryButton(p, text, nil)
+		}
+		btn.Key(key).OnClick(func() {
 			if !a.isConfirmArmed(key) {
 				a.armConfirm(key)
 				return
@@ -54,8 +68,8 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow, panel *flow
 		if f.Source != "" {
 			components.GhostButton(p, a.t("flow.source"), icons.chatIcon, p.TextSecondary, false).OnClick(func() { a.openFlowThread(f.Source) })
 		}
-		color := laneColor(p, flowLane(state))
-		components.Badge(color.Alpha(.12), color, a.t("flow."+state))
+		color := flowStateColor(p, state)
+		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 	})
 	ui.Box().Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(90)), s.Radius(14), s.Background(p.SurfaceMuted), s.Padding(11, 15)).Children(func() {
 		ui.Text(f.Goal).Style(s.FontSize(14), s.TextColor(p.Text))
@@ -70,8 +84,12 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow, panel *flow
 }
 
 func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowConsole, state string) {
+	scope := panel.scope
+	if scope == "" {
+		scope = f.ID
+	}
 	if state == "authorize" || state == "input" {
-		a.renderFlowDecision(p, f, state)
+		a.renderFlowDecision(p, f, panel, state)
 		return
 	}
 	// The results view already shows the full finding alongside its report.
@@ -94,27 +112,33 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			}
 		})
 	}
+	autoAvailable := state == "revise" && f.Phase != "verify" && repairable(f, f.RepairOwner) && f.Reviewed != ""
 	fix := func() {
 		if !repairable(f, f.RepairOwner) {
 			a.toast(a.t("flow.owner"))
 			return
 		}
-		f.Feedback = strings.TrimSpace(panel.feedback.Peek())
+		if autoAvailable {
+			f.Feedback = ""
+		} else {
+			f.Feedback = strings.TrimSpace(panel.feedback.Peek())
+		}
 		if (state == "ciFail" || f.Phase == "verify") && f.Feedback == "" {
 			a.toast(a.t("flow.feedback"))
 			return
 		}
 		head := ""
-		if state == "revise" && panel.autoFix.Peek() && f.Phase != "verify" {
+		if autoAvailable && panel.autoFix.Peek() {
 			head = f.Reviewed
 		}
 		panel.autoFix.Set(false)
 		panel.request.Set(false)
+		panel.feedback.Set("")
 		a.startFlowTurn(f, "fix", head)
 	}
 	assign := func() {
 		label := a.tf("flow.assignFix", map[string]any{"name": a.flowOwnerName(f)})
-		components.PrimaryButton(p, label, nil).Key("repair-now").OnClick(fix)
+		components.PrimaryButton(p, label, nil).Key(scope + "-repair-now").OnClick(fix)
 	}
 	if (state == "accept" && panel.request.Get()) || state == "revise" || state == "ciFail" {
 		var opts []flowOption
@@ -128,13 +152,12 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 		if !repairable(f, id) {
 			id = a.t("flow.owner")
 		}
-		autoAvailable := state == "revise" && f.Phase != "verify" && repairable(f, f.RepairOwner) && f.Reviewed != ""
 		controls := ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Wrap(true), s.Align(s.Center))
 		if autoAvailable {
 			controls.Style(s.Justify(s.End))
 		}
 		controls.Children(func() {
-			flowPicker(p, "repair-owner", id, opts, func(v string) {
+			flowPicker(p, scope+"-repair-owner", id, opts, func(v string) {
 				if f.RepairOwner != v {
 					panel.autoFix.Set(false)
 					rememberFlowThread(f, f.Steps[flowFix].ThreadID)
@@ -146,7 +169,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			if autoAvailable {
 				ui.Row().Style(s.Grow(1), s.MinWidth(210), s.Align(s.Center), s.Gap(10)).Children(func() {
 					label := a.t("flow.autoFix")
-					components.Switch(p, "auto-fix", panel.autoFix, label)
+					components.Switch(p, scope+"-auto-fix", panel.autoFix, label)
 					ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(p.TextSecondary))
 				})
 				assign()
@@ -156,7 +179,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			return
 		}
 		if state != "revise" || f.Phase == "verify" || !repairable(f, f.RepairOwner) {
-			components.TextField(p, "flow-feedback", panel.feedback, a.t("flow.feedback"))
+			components.TextField(p, scope+"-flow-feedback", panel.feedback, a.t("flow.feedback"))
 		}
 
 	}
@@ -172,7 +195,10 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		action := func(key string, fn func()) {
-			components.SecondaryButton(p, a.t("flow."+key), nil).Key("action-" + key).OnClick(fn)
+			components.SecondaryButton(p, a.t("flow."+key), nil).Key(scope + "-action-" + key).OnClick(fn)
+		}
+		primaryAction := func(key string, fn func()) {
+			components.PrimaryButton(p, a.t("flow."+key), nil).Key(scope + "-action-" + key).OnClick(fn)
 		}
 		start := func() { a.startFlow(f, "build") }
 		edit := func() {
@@ -196,10 +222,12 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 				a.flow.filter = ""
 				a.flowTransition(f)
 			})
+			a.flowConfirm(p, "delete-flow-"+f.ID, a.t("approval.delete"), func() { a.deleteFlow(f) })
 			return
 		case "done", "merged":
 			action("reuse", func() { a.editFlow(f, nil) })
 			action("archive", func() { f.Archived = true; panel.view.Set(1); a.flowTransition(f) })
+			a.flowConfirm(p, "delete-flow-"+f.ID, a.t("approval.delete"), func() { a.deleteFlow(f) })
 			return
 		case "draft", "pending":
 			action("editPlan", edit)
@@ -207,16 +235,17 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			if len(f.Tasks) == 0 {
 				action("planFirst", func() { a.startFlow(f, "plan") })
 			}
-			action("launch", start)
+			primaryAction("launch", start)
+			a.flowConfirm(p, "delete-flow-"+f.ID, a.t("approval.delete"), func() { a.deleteFlow(f) })
 		case "confirm":
 			action("editPlan", edit)
-			action("approve", start)
+			primaryAction("approve", start)
 		case "integrate", "checkpoint":
 			label := a.t("flow.commitTest")
 			if state == "integrate" && len(f.Tasks) > 0 {
 				label = a.t("flow.continue")
 			}
-			a.flowConfirm(p, "integrate-"+f.ID, label, func() { a.integrateFlow(f) })
+			a.flowConfirmPrimary(p, "integrate-"+f.ID, label, func() { a.integrateFlow(f) })
 		case "delivering":
 			return
 		case "ciPass", "ciNone", "ciWait", "ciFail", "ciClosed":
@@ -225,7 +254,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 				action("requestFix", fix)
 			}
 			if state == "ciPass" {
-				a.flowConfirm(p, "merge-pr-"+f.ID, a.t("flow.mergePR"), func() { a.deliverFlow(f, "mergePR") })
+				a.flowConfirmPrimary(p, "merge-pr-"+f.ID, a.t("flow.mergePR"), func() { a.deliverFlow(f, "mergePR") })
 			}
 			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			return
@@ -237,19 +266,22 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 				f.State = "verify"
 				f.Reviewed = ""
 				f.Steps[flowTest].Done = false
+				f.Steps[flowTest].Backup = ""
 				f.Steps[flowReview].Done = false
+				f.Steps[flowReview].Backup = ""
 				a.verifyFlow(f)
 			})
 			action("finish", func() { f.State = "done"; a.flowTransition(f) })
-			a.flowConfirm(p, "merge-"+f.ID, a.t("flow.localMerge")+" · "+f.Base, func() { a.mergeFlow(f) })
+			ui.Box().Style(s.Grow(1))
+			a.flowConfirmPrimary(p, "merge-"+f.ID, a.t("flow.localMerge")+" · "+f.Base, func() { a.mergeFlow(f) })
 		case "checking":
 			flowLabel(p, a.t("flow.checking"))
 			return
 		case "verify":
-			a.flowConfirm(p, "check-"+f.ID, a.t("flow.verify"), func() { a.verifyFlow(f) })
+			a.flowConfirmPrimary(p, "check-"+f.ID, a.t("flow.verify"), func() { a.verifyFlow(f) })
 		case "accept", "revise":
 			if f.Phase == "verify" {
-				a.flowConfirm(p, "check-"+f.ID, a.t("flow.verify"), func() { f.State = "verify"; a.verifyFlow(f) })
+				a.flowConfirmPrimary(p, "check-"+f.ID, a.t("flow.verify"), func() { f.State = "verify"; a.verifyFlow(f) })
 			}
 			if state == "accept" && !panel.request.Get() {
 				action("requestFix", func() { panel.request.Set(true) })
@@ -260,11 +292,11 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 				action("requestFix", fix)
 			}
 			if state == "accept" && panel.request.Get() {
-				components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key("cancel-request").OnClick(func() { panel.request.Set(false) })
+				components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key(scope + "-cancel-request").OnClick(func() { panel.request.Set(false) })
 			} else if state == "accept" {
 				ui.Box().Style(s.Grow(1))
 				action("signoff", func() { f.State = "merge"; a.flowTransition(f) })
-				a.flowConfirm(p, "accept-merge-"+f.ID, a.t("flow.acceptMerge")+" · "+f.Base, func() {
+				a.flowConfirmPrimary(p, "accept-merge-"+f.ID, a.t("flow.acceptMerge")+" · "+f.Base, func() {
 					if f.State != "accept" || a.flowBusy(f) || f.Reviewed == "" {
 						return
 					}
@@ -274,14 +306,14 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			}
 		case "quota", "failed", "paused", "conflict", "blocked":
 			if state == "paused" && f.PausedFinding {
-				action("resumeTask", func() { f.State = "revise"; f.PausedFinding = false; a.flowTransition(f) })
+				primaryAction("resumeTask", func() { f.State = "revise"; f.PausedFinding = false; a.flowTransition(f) })
 				return
 			}
 			if !a.flowBusy(f) {
 				if pausedPlan(f) {
 					action("editPlan", edit)
 				}
-				action("retry", func() { a.startFlow(f, f.Phase) })
+				primaryAction("retry", func() { a.startFlow(f, f.Phase) })
 			}
 		}
 		if flowRunning(f) || state == "build" || state == "queued" || state == "merging" {
@@ -306,13 +338,14 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 }
 
 func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowConsole) {
-	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(240), s.Padding(12), s.Gap(8)).Children(func() {
+	scope := panel.scope
+	if scope == "" {
+		scope = f.ID
+	}
+	ui.ScrollView().Key(scope+"-tasks-scroll").Style(s.Width(s.Fill), s.MaxHeight(240), s.Padding(12), s.Gap(8)).Children(func() {
 		order := append([]int{flowPlan}, workerIndexes(f)...)
 		for _, i := range append(order, flowTest, flowReview, flowFix) {
-			k := stepSlug(f, i)
-			if i < firstTask {
-				k = flowSteps[i]
-			}
+			k := scope + "-" + stepSlug(f, i)
 			step := stepAt(f, i)
 			if i == flowFix && step.ThreadID == "" {
 				continue
@@ -335,7 +368,7 @@ func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowCo
 				ui.Text(name).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				state := nodeState(f, i)
 				color := flowStateColor(p, state)
-				components.Badge(color.Alpha(.12), color, a.t("flow."+state))
+				components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 				if editableWorker(f, i) {
 					a.renderWorkerActions(p, f, i, k)
 				}
@@ -343,8 +376,8 @@ func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowCo
 					if !editableWorker(f, i) {
 						ui.Text(th.Branch).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.Font(p.EffectiveMonoFont()), s.SingleLine(true), s.MinWidth(0))
 					}
-					if f.Archived && th.isWorktree() && (i == flowPlan || i == flowFront || i == flowBack || i >= firstTask) {
-						components.SecondaryButton(p, a.t("flow.cleanup"), nil).Key("cleanup-" + k).OnClick(func() { a.openFlowThread(th.ID); a.requestDeleteWorktree(th); a.Sync() })
+					if (f.Archived || f.State == "cancelled") && th.isWorktree() && (i == flowPlan || i == flowFront || i == flowBack || i >= firstTask) {
+						components.SecondaryButton(p, a.t("flow.cleanup"), nil).Key("cleanup-" + k).OnClick(func() { a.requestDeleteWorktree(th); a.Sync() })
 					}
 					components.SecondaryButton(p, a.t("flow.session"), icons.chevronR).Key("flow-chat-" + k).OnClick(func() { a.openFlowThread(th.ID) })
 				} else if step.ThreadID != "" {

@@ -94,7 +94,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
-							app.SidebarHidden = !app.SidebarHidden
+							app.ToggleSidebar()
 							app.Sync()
 						})
 					}
@@ -106,7 +106,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
 						app.Win.Update(func() {
-							app.ShowDiff = !app.ShowDiff
+							app.ToggleDiff()
 							app.Sync()
 						})
 					}

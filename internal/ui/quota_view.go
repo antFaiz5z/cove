@@ -52,7 +52,7 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6, EdgeMargin: 8})
+	}, ui.Placement{Side: ui.SideRight, Align: s.End, Offset: 8, EdgeMargin: 8})
 }
 
 func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {

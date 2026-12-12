@@ -132,7 +132,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 									_ = a.sig.chatRev.Get()
 									_ = a.sig.locale.Get()
 									if a.coordinatorFlow(t.ID) != nil {
-										ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Padding(16)).Children(func() { a.renderInlineFlow(pal, t, nil, p.ID+"-"+tab.ID) })
+										ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Padding(16)).Children(func() { a.renderInlineFlow(pal, p, t, nil, p.ID+"-"+tab.ID) })
 									} else {
 										a.renderEmptyThreadCanvas(pal, p, tab, t)
 									}
@@ -149,7 +149,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 									ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740)).Children(func() {
 										a.renderMessage(pal, p, tab, t, msg)
-										a.renderInlineFlow(pal, t, msg, p.ID+"-"+tab.ID)
+										a.renderInlineFlow(pal, p, t, msg, p.ID+"-"+tab.ID)
 									})
 								})
 							}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)

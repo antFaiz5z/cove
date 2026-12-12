@@ -80,8 +80,14 @@ func (a *App) mentionedRole(name string) (config.AgentRole, bool) {
 	return match, match.Provider != "" || strings.EqualFold(name, "Gemini")
 }
 
-// Match the duty before its object, e.g. "review the backend".
-var teamDuty = regexp.MustCompile(`前端|front-?end|后端|back-?end|审查|审核|评审|复审|review|协调|lead|测试|\btest(?:ing|s)?\b`)
+// Match the duty before its object, e.g. "review the backend", across bundled locales.
+var teamDuty = regexp.MustCompile(
+	`前端|フロントエンド|프론트엔드|front-?end|` +
+		`后端|後端|バックエンド|백엔드|back-?end|` +
+		`审查|審查|审核|審核|评审|評審|复审|覆審|レビュー|리뷰|revisi[oó]n|revisar|revue|v[eé]rifier|pr[uü]f(?:ung|en)|review|` +
+		`协调|協調|リード|리드|coordinador|coordinateur|koordinator|lead|` +
+		`测试|測試|テスト|테스트|pruebas?|\btests?\b|\btesting\b`,
+)
 
 const testerSlot = 4
 
@@ -119,23 +125,26 @@ func (a *App) assignMentions(d *teamDraft) int {
 		name := d.goal[m[2]:m[3]]
 		if _, known := a.mentionedRole(name); !known {
 			// A typed Chinese name and the following verb may share one token.
-			if handle, verb, ok := strings.Cut(name, "负责"); ok {
-				if _, known := a.mentionedRole(handle); known {
-					name, tail = handle, verb+tail
+			for _, sep := range []string{"负责", "負責"} {
+				if handle, verb, ok := strings.Cut(name, sep); ok {
+					if _, known := a.mentionedRole(handle); known {
+						name, tail = handle, verb+tail
+						break
+					}
 				}
 			}
 		}
 		slot := 0
 		switch teamDuty.FindString(strings.ToLower(tail)) {
-		case "前端", "frontend", "front-end":
+		case "前端", "フロントエンド", "프론트엔드", "frontend", "front-end":
 			slot = 1
-		case "后端", "backend", "back-end":
+		case "后端", "後端", "バックエンド", "백엔드", "backend", "back-end":
 			slot = 2
-		case "审查", "审核", "评审", "复审", "review":
+		case "审查", "審查", "审核", "審核", "评审", "評審", "复审", "覆審", "レビュー", "리뷰", "revisión", "revision", "revisar", "revue", "vérifier", "verifier", "prüfung", "prufung", "prüfen", "prufen", "review":
 			slot = 3
-		case "协调", "lead":
+		case "协调", "協調", "リード", "리드", "coordinador", "coordinateur", "koordinator", "lead":
 			slot = 0
-		case "测试", "test", "tests", "testing":
+		case "测试", "測試", "テスト", "테스트", "prueba", "pruebas", "test", "tests", "testing":
 			slot = testerSlot
 		default:
 			if role, known := a.mentionedRole(name); known {
@@ -224,7 +233,13 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 			repo := a.Repos[tab.NewRepoIdx%len(a.Repos)]
 			d.repo = repo.ID
 			branches := a.repoBranches(repo)
-			d.base = branches[tab.NewBranchIdx%len(branches)]
+			if len(branches) > 0 {
+				idx := tab.NewBranchIdx % len(branches)
+				if idx < 0 {
+					idx = 0
+				}
+				d.base = branches[idx]
+			}
 		}
 		if repo := a.repoByID(d.repo); repo != nil && repo.isGitRepo() && !repo.IsDemo {
 			if d.base == "" {
@@ -257,11 +272,11 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 						})
 					}
 				})
-				agentCaption(p, a.t("team.lockHint"))
+				agentHintText(p, a.t("team.lockHint"))
 			} else {
 				ui.Icon(graphIcon).Style(s.FontSize(14), s.TextColor(p.TextSecondary))
 				flowLabel(p, a.t("team."+mode))
-				agentCaption(p, a.t("team.hint"))
+				agentHintText(p, a.t("team.hint"))
 			}
 		})
 	})
@@ -341,7 +356,11 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 						}
 						flowPicker(p, key+"-project", value, projects, func(id string) {
 							d.repo = id
-							d.base = a.preferredBaseBranch(*a.repoByID(id))
+							if repo := a.repoByID(id); repo != nil {
+								d.base = a.preferredBaseBranch(*repo)
+							} else {
+								d.base = ""
+							}
 							a.prepareContinuation(d)
 							refresh()
 						})
@@ -384,9 +403,9 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 		}
 		if d.missingDuty {
 			ready = false
-			agentCaption(p, a.t("team.missingDuty"))
+			agentHintText(p, a.t("team.missingDuty"))
 		} else if !ready {
-			agentCaption(p, a.t("flow.agentRequired"))
+			agentHintText(p, a.t("flow.agentRequired"))
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key(key + "-cancel").OnClick(cancel)
@@ -444,6 +463,14 @@ func (a *App) startChatTeam(tab *ChatTab, source *Thread, repo Repo, d teamDraft
 	} else {
 		team := *source.Team
 		team.RepoID, team.Base = d.repo, d.base
+		team.Roles = d.roles
+		team.Workers = slices.Clone(d.workers)
+		if d.tester != nil {
+			tester := *d.tester
+			team.Tester = &tester
+		} else {
+			team.Tester = nil
+		}
 		source.Team = &team
 	}
 	msg := &Message{ID: a.nextID("msg-u"), IsUser: true, Text: d.goal}

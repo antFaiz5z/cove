@@ -151,9 +151,13 @@ func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error)
 		}
 	}
 	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "```") && strings.HasSuffix(text, "```") {
-		_, text, _ = strings.Cut(text, "\n")
-		text = strings.TrimSuffix(text, "```")
+	if start := strings.Index(text, "```"); start >= 0 {
+		if nl := strings.Index(text[start:], "\n"); nl >= 0 {
+			body := text[start+nl+1:]
+			if end := strings.Index(body, "```"); end >= 0 {
+				text = strings.TrimSpace(body[:end])
+			}
+		}
 	}
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -170,14 +174,19 @@ func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error)
 		if !ok || len(item.Depends) > len(plan.Tasks) {
 			return nil, invalid
 		}
-
+		var deps []string
+		for _, dep := range item.Depends {
+			if dep != "" && !slices.Contains(deps, dep) {
+				deps = append(deps, dep)
+			}
+		}
 		// The editable assignment remains a single value so changes to either
 		// part survive saving, reordering, copying and handing off a task.
 		title := strings.TrimSpace(item.Title)
 		if details := strings.TrimSpace(item.Details); title != "" && details != "" {
 			title += " — " + details
 		}
-		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: title, DependsOn: item.Depends, Role: role})
+		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: title, DependsOn: deps, Role: role})
 	}
 	if !validPlan(tasks) {
 		return nil, invalid
@@ -236,16 +245,35 @@ func taskSummary(f *config.Flow) string {
 	return strings.Join(lines, "\n")
 }
 
+func parseVerdictLine(line string) []string {
+	cleaned := strings.TrimSpace(line)
+	cleaned = strings.Trim(cleaned, "`*_ \t")
+	cleaned = strings.TrimRight(cleaned, ".!。！")
+	fields := strings.Fields(cleaned)
+	if len(fields) == 0 || len(fields) > 2 {
+		return nil
+	}
+	for i := range fields {
+		fields[i] = strings.Trim(fields[i], "`*_")
+		fields[i] = strings.TrimRight(fields[i], ".!。！")
+	}
+	switch fields[0] {
+	case "COVE_PASS", "COVE_REVISE", "COVE_TEST_FAILED":
+		return fields
+	}
+	return nil
+}
+
 func (a *App) finishQuality(f *config.Flow, i int, text string) {
 	fail := "COVE_REVISE"
 	if i == flowTest {
 		fail = "COVE_TEST_FAILED"
 	}
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	last := strings.Fields(lines[len(lines)-1])
-	// Require one unambiguous verdict on the last line. A truncated reply cannot pass.
+	last := parseVerdictLine(lines[len(lines)-1])
+	// Reject ambiguous replies that emit an earlier standalone verdict line.
 	for _, line := range lines[:len(lines)-1] {
-		if strings.Contains(line, "COVE_PASS") || strings.Contains(line, "COVE_REVISE") || strings.Contains(line, "COVE_TEST_FAILED") {
+		if parseVerdictLine(line) != nil {
 			last = nil
 			break
 		}
@@ -265,8 +293,16 @@ func (a *App) finishQuality(f *config.Flow, i int, text string) {
 		owner := ""
 		if len(last) == 2 {
 			owner = last[1]
-		} else if len(f.Tasks) == 1 {
-			owner = f.Tasks[0].ID
+		} else {
+			var active []string
+			for _, w := range workerIndexes(f) {
+				if !stepAt(f, w).Skipped {
+					active = append(active, workerID(f, w))
+				}
+			}
+			if len(active) == 1 {
+				owner = active[0]
+			}
 		}
 		a.requestRepair(f, owner)
 		return

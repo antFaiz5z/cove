@@ -193,9 +193,14 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 	if original != nil {
 		d = *original
 		d.Tasks = slices.Clone(original.Tasks)
+		d.Workers = slices.Clone(original.Workers)
+		if original.Tester != nil {
+			tester := *original.Tester
+			d.Tester = &tester
+		}
 		if d.State != "draft" && d.State != "pending" {
 			// Copy the plan and its assignments, never progress, branch or PR identity.
-			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
 			for _, task := range original.Tasks {
 				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
 			}
@@ -309,6 +314,9 @@ func (a *App) renderRolePickers(p components.Palette, roles *[4]config.AgentRole
 		}
 		assignments = append(assignments, assignment{a.t("flow." + k), &roles[i], nil})
 	}
+	if f != nil && f.Tester != nil {
+		assignments = append(assignments, assignment{a.t("team.tester"), f.Tester, nil})
+	}
 	if f != nil {
 		for i := range f.Tasks {
 			task := &f.Tasks[i]
@@ -350,7 +358,7 @@ func (a *App) renderFlowEditor(p components.Palette) {
 			repos = append(repos, flowOption{r.ID, r.Name})
 		}
 	}
-	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		if len(repos) == 0 {
 			ui.Text(a.t("flow.repoRequired")).Style(s.FontSize(13), s.TextColor(p.Warning))
 			components.SecondaryButton(p, a.t("sidebar.addRepoTitle"), icons.folder).OnClick(func() { a.goFlow(""); a.addLocalRepoDialog() })
@@ -362,7 +370,11 @@ func (a *App) renderFlowEditor(p components.Palette) {
 				w.check.Set("")
 			}
 			d.RepoID = id
-			d.Base = a.preferredBaseBranch(*a.repoByID(id))
+			if repo := a.repoByID(id); repo != nil {
+				d.Base = a.preferredBaseBranch(*repo)
+			} else {
+				d.Base = ""
+			}
 			bumpSig(a.sig.flowRev)
 		})
 		if repo := a.repoByID(d.RepoID); repo != nil {
@@ -386,7 +398,7 @@ func (a *App) renderFlowEditor(p components.Palette) {
 		hint = a.t("flow.savedPlan") + " · " + fmt.Sprint(len(d.Tasks))
 	}
 	ui.Text(hint).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(s.Fill))
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).OnClick(func() { a.goFlow("center") })
 		ui.Box().Style(s.Grow(1))
 		for _, item := range []struct{ key, state string }{{"saveDraft", "draft"}, {"later", "pending"}, {"manual", "manual"}, {"planFirst", "plan"}, {"launch", "build"}} {
@@ -442,6 +454,13 @@ func (a *App) submitFlow(state string) {
 	f.RepoID = repo.ID
 	f.Base = d.Base
 	f.Roles = d.Roles
+	f.Workers = slices.Clone(d.Workers)
+	if d.Tester != nil {
+		tester := *d.Tester
+		f.Tester = &tester
+	} else {
+		f.Tester = nil
+	}
 	f.Tasks = d.Tasks
 	f.Source = d.Source
 	w.filter = ""

@@ -140,6 +140,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.branch,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				if th := a.activeThread(); th != nil {
 					a.forkThreadToNewTab(a.focusedPane(), th)
 				}
@@ -152,6 +153,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.panelLeft,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				a.SidebarHidden = !a.SidebarHidden
 				a.Sync()
 			},
@@ -163,6 +165,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.file,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				a.toggleDiffPanel()
 				a.Sync()
 			},
@@ -174,6 +177,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.split,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				a.toggleSplitPane()
 				a.Sync()
 			},
@@ -185,10 +189,38 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.terminal,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				if tab := a.activeTab(); tab != nil {
 					a.toggleTerminalTrayForTab(tab)
 				}
 				a.Sync()
+			},
+		},
+		{
+			id:       "act-open-workflows",
+			labelKey: "flow.center",
+			icon:     icons.split,
+			run: func() {
+				a.ShowSettings = false
+				a.goFlow("center")
+			},
+		},
+		{
+			id:       "act-open-agents",
+			labelKey: "agents.title",
+			icon:     icons.brain,
+			run: func() {
+				a.ShowSettings = false
+				a.goFlow("agents")
+			},
+		},
+		{
+			id:       "act-open-inbox",
+			labelKey: "flow.inbox",
+			icon:     icons.inbox,
+			run: func() {
+				a.ShowSettings = false
+				a.goFlow("inbox")
 			},
 		},
 		{

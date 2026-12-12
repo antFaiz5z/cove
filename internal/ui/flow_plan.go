@@ -53,7 +53,14 @@ func (a *App) preparePlan(f *config.Flow) {
 		a.flow.plan = append(a.flow.plan, planRow{task.ID, ui.NewSignal(task.Title), task.Role, slices.Clone(task.DependsOn)})
 	}
 	if len(a.flow.plan) == 0 {
-		a.flow.addTask(f)
+		a.addPlanTask(f)
+	}
+}
+
+func (a *App) addPlanTask(f *config.Flow) {
+	a.flow.addTask(f)
+	if n := len(a.flow.plan); n > 0 && a.flow.plan[n-1].role.Provider == "" {
+		a.flow.plan[n-1].role = a.defaultRole()
 	}
 }
 
@@ -99,10 +106,17 @@ func (a *App) savePlan(f *config.Flow) bool {
 	}
 	var tasks []config.FlowTask
 	workers := confirmedWorkers(f)
+	paused := pausedPlan(f)
 	for i, row := range a.flow.plan {
-		if i >= locked && len(workers) > 0 && !slices.ContainsFunc(workers, func(w config.TeamWorker) bool { return w.Role == row.role }) {
-			a.toast(a.t("flow.invalidPlan"))
-			return false
+		if i >= locked {
+			if row.role.Provider == "" || !a.canSelectAgent(Provider(row.role.Provider)) {
+				a.toast(a.t("flow.agentRequired"))
+				return false
+			}
+			if len(workers) > 0 && !slices.ContainsFunc(workers, func(w config.TeamWorker) bool { return w.Role == row.role }) {
+				a.toast(a.t("flow.invalidPlan"))
+				return false
+			}
 		}
 		if i < locked && row.id != f.Tasks[i].ID {
 			return false
@@ -113,14 +127,23 @@ func (a *App) savePlan(f *config.Flow) bool {
 				return false
 			}
 		}
-		tasks = append(tasks, config.FlowTask{ID: row.id, Title: strings.TrimSpace(row.title.Peek()), Role: row.role, DependsOn: slices.Clone(row.deps)})
+		var step config.FlowStep
+		if paused && i >= len(f.Tasks) {
+			// Newly added tasks start paused so resuming a sibling does not auto-launch them unexpectedly.
+			step.Hold = "paused"
+		}
+		tasks = append(tasks, config.FlowTask{ID: row.id, Title: strings.TrimSpace(row.title.Peek()), Role: row.role, DependsOn: slices.Clone(row.deps), Step: step})
 	}
 	if !validPlan(tasks) {
 		a.toast(a.t("flow.invalidPlan"))
 		return false
 	}
 	copy(tasks[:locked], f.Tasks[:locked])
-	if !pausedPlan(f) {
+	if paused && !slices.ContainsFunc(tasks, func(t config.FlowTask) bool { return !t.Integrated }) {
+		a.toast(a.t("flow.invalidPlan"))
+		return false
+	}
+	if !paused {
 		f.State = "confirm"
 	}
 	f.Tasks, f.Error = tasks, ""
@@ -156,6 +179,7 @@ func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
 	ui.Text(f.Goal).Style(s.TextColor(p.Text), s.FontSize(16), s.Width(s.Fill))
 	ui.Text(a.t("flow.planHelp")).Style(s.TextColor(p.TextSecondary), s.FontSize(13), s.Width(s.Fill))
 	locked := preparedPrefix(f)
+	allLockedIntegrated := pausedPlan(f) && locked > 0 && !slices.ContainsFunc(f.Tasks[:locked], func(t config.FlowTask) bool { return !t.Integrated })
 	for i := range w.plan {
 		row := &w.plan[i]
 		key := "plan-" + row.id
@@ -170,7 +194,8 @@ func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
 				ui.Box().Style(s.Grow(1))
 				components.IconButton(p, a.t("flow.up"), icons.arrowUp, false).Key(key + "-up").Disabled(i == locked).OnClick(func() { w.moveTask(i, -1); refresh() })
 				components.IconButton(p, a.t("flow.down"), icons.arrowDown, false).Key(key + "-down").Disabled(i+1 == len(w.plan)).OnClick(func() { w.moveTask(i, 1); refresh() })
-				components.IconButton(p, a.t("approval.delete"), icons.trash, false).Key(key + "-remove").Disabled(len(w.plan) == 1).OnClick(func() { w.removeTask(i); refresh() })
+				canRemove := len(w.plan) > 1 && !(allLockedIntegrated && len(w.plan)-locked <= 1)
+				components.IconButton(p, a.t("approval.delete"), icons.trash, false).Key(key + "-remove").Disabled(!canRemove).OnClick(func() { w.removeTask(i); refresh() })
 			})
 			components.TextField(p, key+"-title", row.title, a.t("flow.taskTitle"))
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -212,7 +237,7 @@ func (a *App) renderPlanActions(p components.Palette, f *config.Flow, done func(
 	w := &a.flow
 	refresh := func() { bumpSig(a.sig.flowRev) }
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		components.SecondaryButton(p, a.t("flow.addTask"), icons.plus).Key("plan-add").Disabled(len(w.plan) >= 12).OnClick(func() { w.addTask(f); refresh() })
+		components.SecondaryButton(p, a.t("flow.addTask"), icons.plus).Key("plan-add").Disabled(len(w.plan) >= 12).OnClick(func() { a.addPlanTask(f); refresh() })
 		ui.Box().Style(s.Grow(1))
 		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key("plan-cancel").OnClick(func() { w.plan = nil; done() })
 		components.PrimaryButton(p, a.t("flow.savePlan"), icons.check).Key("plan-save").OnClick(func() {

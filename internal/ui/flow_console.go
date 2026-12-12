@@ -10,25 +10,27 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 type flowConsole struct {
-	scope                            string
 	editing                          *ui.Signal[bool]
 	view, member, tab                *ui.Signal[int]
 	open, activity, autoFix, request *ui.Signal[bool]
 	feedback                         *ui.Signal[string]
 	inspect                          func(int)
 	inline                           bool
+	scope                            string
+	hostThreadID                     string
+	pane                             *ChatPane
 	drafts                           map[int]*ui.Signal[string]
 }
 
 func newFlowConsole(f *config.Flow, i int) *flowConsole {
 	c := &flowConsole{
-		scope: "detail-" + f.ID,
-		view:  ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
+		view: ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
 		activity: ui.NewSignal(false), autoFix: ui.NewSignal(false), request: ui.NewSignal(false),
-		feedback: ui.NewSignal(f.Feedback), drafts: make(map[int]*ui.Signal[string]),
+		feedback: ui.NewSignal(f.Feedback), scope: "detail-" + f.ID, drafts: make(map[int]*ui.Signal[string]),
 	}
 	c.inspect = func(index int) { c.member.Set(index); c.open.Set(true); c.tab.Set(0) }
 	return c
@@ -85,7 +87,7 @@ func (a *App) renderMemberPicker(p components.Palette, f *config.Flow, c *flowCo
 		}
 		opts = append(opts, flowOption{fmt.Sprint(j), "@ " + name})
 	}
-	flowPicker(p, "target", "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
+	flowPickerLabeled(p, "target", fmt.Sprint(c.member.Peek()), "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
 }
 
 func flowOrder(f *config.Flow) []int {
@@ -149,6 +151,15 @@ func canMessageStep(f *config.Flow, i int) bool {
 	if f.Archived || stepAt(f, i).Skipped {
 		return false
 	}
+	// Lead, Test, Review, and Fix share trees[0]. Never start a concurrent manual
+	// turn while another shared-checkout step is actively running.
+	if i == flowPlan || i == flowTest || i == flowReview || i == flowFix {
+		for _, other := range []int{flowPlan, flowTest, flowReview, flowFix} {
+			if other != i && f.Steps[other].Running {
+				return false
+			}
+		}
+	}
 	// Never start a manual turn in a checkout while Git or a verification
 	// command owns it, or while the reviewed result awaits delivery.
 	switch f.State {
@@ -160,8 +171,8 @@ func canMessageStep(f *config.Flow, i int) bool {
 
 func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel *flowConsole) {
 	i := panel.member.Get()
-	if i >= firstTask+len(f.Tasks) {
-		return
+	if i < 0 || i >= firstTask+len(f.Tasks) {
+		i = flowPlan
 	}
 	step := stepAt(f, i)
 	role := stepRole(f, i)
@@ -175,12 +186,20 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 		ui.Box().Style(s.Grow(1))
 		order := flowOrder(f)
 		pos := slices.Index(order, i)
+		if pos < 0 {
+			pos = 0
+		}
 		for _, dir := range []int{-1, 1} {
 			label, icon := a.t("flow.prevMember"), icons.chevronL
 			if dir > 0 {
 				label, icon = a.t("flow.nextMember"), icons.chevronR
 			}
-			components.IconButton(p, label, icon, false).Key(fmt.Sprint("step-", dir)).Tooltip(label).OnClick(func() { panel.inspect(order[(pos+dir+len(order))%len(order)]) })
+			components.IconButton(p, label, icon, false).Key(fmt.Sprint("step-", dir)).Tooltip(label).OnClick(func() {
+				if len(order) == 0 {
+					return
+				}
+				panel.inspect(order[(pos+dir+len(order))%len(order)])
+			})
 		}
 		components.IconButton(p, a.t("flow.closeMember"), icons.closeX, false).Key("close-member").Tooltip(a.t("flow.closeMember")).OnClick(func() { panel.open.Set(false) })
 	})
@@ -190,13 +209,13 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 		ui.Text(title).Tooltip(title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium))
 		state := nodeState(f, i)
 		color := flowStateColor(p, state)
-		components.Badge(color.Alpha(.12), color, a.t("flow."+state))
+		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 	})
 	agentCaption(p, joinNotificationParts(modelLabelFor(Provider(role.Provider)), role.Model))
 	if th != nil {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(p.TextMuted))
-			ui.Text(th.Branch).Tooltip(th.Branch).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.TextMuted), s.FontSize(12))
+			ui.Text(th.Branch).Tooltip(th.Branch).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Font(p.EffectiveMonoFont()), s.TextColor(p.TextMuted), s.FontSize(12))
 			components.GhostButton(p, a.t("flow.session"), icons.arrowRight, p.TextSecondary, false).OnClick(func() { a.openFlowThread(th.ID) })
 		})
 	}
@@ -207,63 +226,78 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 				ui.Text(a.t("flow.beforeStart")).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
 				return
 			}
-			trackRev(&th.outputRev)
-			trackRev(&th.turnRev)
-			a.sig.chatRev.Get()
+			// Keep Changes tab independent of chatRev so streaming tokens never
+			// restart git diff or collapse an expanded file diff.
 			if panel.tab.Get() == 1 {
+				scope := "inspector-" + stepSlug(f, i)
 				if (i == flowReview || i == flowTest) && f.Reviewed != "" {
-					a.renderFlowDiff(p, f)
+					a.renderFlowDiff(p, f, scope)
 				} else {
-					a.renderMemberFiles(p, th)
+					ui.Dynamic(func() {
+						trackRev(&th.turnRev)
+						a.trackChat(&th.outputRev)
+						a.renderMemberFiles(p, th, scope)
+					})
 				}
 				return
 			}
-			if role.Prompt != "" {
-				ui.Text(truncateRunes(role.Prompt, 300)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
-			}
-			for n := len(th.Messages) - 1; n >= 0; n-- {
-				msg := th.Messages[n]
-				if msg.Tools != nil {
-					for j, tool := range msg.Tools.Items {
-						label := tool.Label
-						if label == "" {
-							label = tool.Target
-						}
-						if label == "" {
-							continue
-						}
-						ui.Row().Key(fmt.Sprintf("tool-%s-%d", msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-							color := p.Success
-							if tool.Running {
-								color = p.Link
-							} else if tool.Failed {
-								color = p.Danger
+			ui.Dynamic(func() {
+				trackRev(&th.turnRev)
+				a.trackChat(&th.outputRev)
+				if role.Prompt != "" {
+					ui.Text(truncateRunes(role.Prompt, 300)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
+				}
+				// Render in chronological order so the conversation reads top-to-bottom toward the composer.
+				for n := 0; n < len(th.Messages); n++ {
+					msg := th.Messages[n]
+					if msg.Tools != nil {
+						for j, tool := range msg.Tools.Items {
+							label := tool.Label
+							if label == "" {
+								label = tool.Target
 							}
-							ui.Icon(flowDot).Style(s.FontSize(11), s.TextColor(color))
-							ui.Text(label).Tooltip(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
+							if label == "" {
+								continue
+							}
+							ui.Row().Key(fmt.Sprintf("tool-%s-%d", msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+								color := p.Success
+								if tool.Running {
+									color = p.Link
+								} else if tool.Failed {
+									color = p.Danger
+								}
+								ui.Icon(flowDot).Style(s.FontSize(11), s.TextColor(color))
+								ui.Text(label).Tooltip(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
+							})
+						}
+					}
+					text := msg.Text
+					if !msg.IsUser && step.ReportID != "" && step.ReportID == msg.ID {
+						text = a.flowReport(f, i)
+					}
+					if text == "" {
+						continue
+					}
+					if msg.IsUser {
+						ui.Column().Key("message-"+msg.ID).Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(90)), s.Padding(9, 12), s.Radius(14), s.Background(p.SurfaceMuted)).Children(func() {
+							ui.Text(text).Style(s.FontSize(13), s.TextColor(p.Text))
+						})
+					} else {
+						ui.Column().Key("message-"+msg.ID).Style(s.Width(s.Fill), s.Padding(11, 12), s.Gap(8), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.BorderSubtle)).Children(func() {
+							agentCaption(p, joinNotificationParts(providerDisplayName(th.Provider), msg.WorkDuration, a.formatUsageSummary(msg.Usage)))
+							markdown.View(formatMarkdownLinks(text, th.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, a.focusedPane(), th)).Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
 						})
 					}
 				}
-				text := msg.Text
-				if !msg.IsUser && step.ReportID != "" && step.ReportID == msg.ID {
-					text = a.flowReport(f, i)
-				}
-				if text == "" {
-					continue
-				}
-				ui.Column().Key("message-"+msg.ID).Style(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Radius(12), s.Background(p.Surface)).Children(func() {
-					if !msg.IsUser {
-						agentCaption(p, joinNotificationParts(providerDisplayName(th.Provider), msg.WorkDuration, a.formatUsageSummary(msg.Usage)))
-					}
-					ui.Text(truncateRunes(text, 1500)).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.Text))
-				})
-			}
+			})
 		})
 	})
-	if th == nil || !canMessageStep(f, i) || i == flowPlan || panel.tab.Get() == 1 {
+	if th == nil || !canMessageStep(f, i) || i == flowPlan {
 		return
 	}
-	a.renderFlowComposer(p, f, panel, i, th, false)
+	ui.Show(func() bool { return panel.tab.Get() == 0 }, func() {
+		a.renderFlowComposer(p, f, panel, i, th, false)
+	})
 }
 
 func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *flowConsole, i int, th *Thread, lead bool) {
@@ -312,7 +346,25 @@ func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *fl
 			components.TextField(p, "lead-note-"+f.ID, draft, a.t("flow.leadMessage")).OnSubmit(send)
 		})
 	} else {
-		flowTextArea(p, "note-"+stepSlug(f, i), draft, a.t("flow.message"))
+		var area *ui.TextAreaElement
+		area = ui.TextAreaBase(draft).Placeholder(a.t("flow.message")).Lines(2, 6).
+			OnTextKey(func(k ui.TextKey) bool {
+				if k.Key != ui.KeyEnter {
+					return false
+				}
+				if k.Mods == ui.Cmd {
+					selStart, selEnd := area.TextSelection()
+					area.ReplaceText(selStart, selEnd, "\n")
+					return true
+				}
+				if k.Mods == 0 {
+					send()
+					return true
+				}
+				return false
+			})
+		area.Key("note-"+stepSlug(f, i)).Label(a.t("flow.message")).
+			Style(s.Width(s.Fill), s.Padding(10, 12), s.FontSize(13), s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl))
 	}
 	if lead {
 		components.IconButton(p, a.t("flow.sendLead"), icons.send, false).Key("send-lead").Tooltip(a.t("chat.send")).OnClick(send)
@@ -321,7 +373,7 @@ func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *fl
 	}
 }
 
-func (a *App) renderMemberFiles(p components.Palette, th *Thread) {
+func (a *App) renderMemberFiles(p components.Palette, th *Thread, scope string) {
 	files := th.Files
 	if len(files) == 0 {
 		for j := len(th.Messages) - 1; j >= 0; j-- {
@@ -335,7 +387,7 @@ func (a *App) renderMemberFiles(p components.Palette, th *Thread) {
 		agentCaption(p, a.t("diff.emptyTitle"))
 		return
 	}
-	renderFlowFiles(p, files)
+	renderFlowFiles(p, scope, a.flowDiffSelected(scope), files)
 }
 
 // Explicit task IDs take precedence. An ambiguous provider name must never

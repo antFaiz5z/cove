@@ -114,3 +114,24 @@ func TestDeliveryBranchRoundTrip(t *testing.T) {
 		t.Fatal("wrong repair commit")
 	}
 }
+
+func TestDeliverySkippedChecksAndConflicts(t *testing.T) {
+	d := Delivery{Repo: "example/sample", Tree: Checkout{Branch: "task/fixture"}, Base: "main", SHA: "abc", Number: 42, Title: "Sample"}
+	skipped := `{"number":42,"baseRefName":"main","headRefName":"task/fixture","headRefOid":"abc","state":"OPEN","mergeStateStatus":"CLEAN","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SKIPPED"},{"status":"COMPLETED","conclusion":"NEUTRAL"}]}`
+	var pr pullStatus
+	if err := json.Unmarshal([]byte(skipped), &pr); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := d.status(pr); err != nil || st != "ciWait" {
+		t.Fatalf("all-skipped clean PR: got (%q, %v), want (ciWait, nil)", st, err)
+	}
+
+	dirty := `{"number":42,"baseRefName":"main","headRefName":"task/fixture","headRefOid":"abc","state":"OPEN","mergeStateStatus":"DIRTY","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}`
+	pr = pullStatus{}
+	if err := json.Unmarshal([]byte(dirty), &pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.status(pr); err == nil {
+		t.Fatal("expected conflict error for DIRTY PR mergeStateStatus")
+	}
+}

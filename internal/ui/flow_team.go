@@ -109,6 +109,10 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 				d.workers[i].Role = r
 			}
 		}
+		if d.tester != nil && d.tester.ID == r.ID {
+			updated := r
+			d.tester = &updated
+		}
 		query.Set("")
 		library()
 	}
@@ -157,6 +161,9 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 									if v.ID == r.ID {
 										d.roles[i] = config.AgentRole{}
 									}
+								}
+								if d.tester != nil && d.tester.ID == r.ID {
+									d.tester = &config.AgentRole{}
 								}
 								d.workers = slices.DeleteFunc(d.workers, func(w config.TeamWorker) bool { return w.Role.ID == r.ID })
 								if len(d.workers) == 0 {

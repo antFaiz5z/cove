@@ -105,6 +105,10 @@ func agentCaption(p components.Palette, text string) {
 	ui.Text(text).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0))
 }
 
+func agentHintText(p components.Palette, text string) {
+	ui.Text(text).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.MinWidth(0))
+}
+
 func agentHeading(p components.Palette, title, subtitle string, provider Provider, actions func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(p.Surface), s.Radius(14), s.BorderWidth(1), s.BorderColor(p.Border)).Children(func() {
@@ -311,7 +315,7 @@ func (a *App) renderRoleProfile(p components.Palette) {
 	components.Inset(p).Style(s.Padding(16)).Children(func() {
 		ui.Text(role.Prompt).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.Text))
 	})
-	agentCaption(p, a.t("flow.roleHint"))
+	agentHintText(p, a.t("flow.roleHint"))
 	if preset {
 		return
 	}
@@ -360,7 +364,7 @@ func (a *App) renderTeam(p components.Palette, f *config.Flow, editing *ui.Signa
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 		flowLabel(p, a.t("agents.members"))
 		color := flowStateColor(p, state)
-		components.Badge(color.Alpha(.12), color, a.t("flow."+state))
+		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 		ui.Box().Style(s.Grow(1))
 		if editable {
 			ui.Dynamic(func() {
@@ -379,6 +383,9 @@ func (a *App) renderTeam(p components.Palette, f *config.Flow, editing *ui.Signa
 
 func (a *App) renderTeamMembers(p components.Palette, f *config.Flow) {
 	indexes := append([]int{flowPlan}, workerIndexes(f)...)
+	if f.Tester != nil {
+		indexes = append(indexes, flowTest)
+	}
 	for _, i := range append(indexes, flowReview) {
 		role := stepRole(f, i)
 		prov := Provider(role.Provider)

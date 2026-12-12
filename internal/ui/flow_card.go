@@ -22,12 +22,8 @@ func findingStep(f *config.Flow) int {
 // Only strip it from the report selected by the recorded turn ID.
 func reportText(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	fields := strings.Fields(lines[len(lines)-1])
-	if len(fields) > 0 {
-		switch fields[0] {
-		case "COVE_PASS", "COVE_REVISE", "COVE_TEST_FAILED":
-			lines = lines[:len(lines)-1]
-		}
+	if parseVerdictLine(lines[len(lines)-1]) != nil {
+		lines = lines[:len(lines)-1]
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
@@ -76,7 +72,11 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 		summary = a.t("flow.autoHint")
 	}
 	ui.Text(truncateRunes(summary, 220)).Style(s.Width(s.Fill), s.FontSize(14), s.TextColor(p.Text))
-	components.Card(p).Key("task-card-" + f.ID).Style(s.BorderColor(p.BorderStrong)).Children(func() {
+	scope := c.scope
+	if scope == "" {
+		scope = f.ID
+	}
+	components.Card(p).Key(scope + "-task-card").Style(s.BorderColor(p.BorderStrong)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(10, 14), s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.Icon(graphIcon).Style(s.FontSize(17), s.TextColor(p.Text))
 			flowLabel(p, a.t("flow.cardTitle"))
@@ -87,13 +87,13 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 				ui.Row().Style(s.Background(p.Stage), s.Padding(3), s.Radius(10), s.Gap(2)).Children(func() {
 					for i, key := range []string{"graph", "tasksView", "results"} {
 						label := a.t("flow." + key)
-						components.IconButton(p, label, []*ui.SVG{graphIcon, icons.listChecks, icons.fileCode}[i], which == i).Key("mode-" + key).Tooltip(label).OnClick(func() { c.view.Set(i) })
+						components.IconButton(p, label, []*ui.SVG{graphIcon, icons.listChecks, icons.fileCode}[i], which == i).Key(scope + "-mode-" + key).Tooltip(label).OnClick(func() { c.view.Set(i) })
 					}
 				})
 			})
 			if !f.Archived && (flowRunning(f) || f.State == "build" || f.State == "checking" || f.State == "revise") {
 				label := a.t("flow.pause")
-				components.IconButton(p, label, pauseIcon, false).Key("pause-flow").Tooltip(label).OnClick(func() {
+				components.IconButton(p, label, pauseIcon, false).Key(scope + "-pause-flow").Tooltip(label).OnClick(func() {
 					if f.State == "checking" {
 						if stop := a.flow.checks[f]; stop != nil {
 							stop()
@@ -105,7 +105,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 				})
 			}
 			if !f.Archived && f.State != "cancelled" && f.State != "done" && f.State != "merged" && f.State != "queued" && f.State != "merging" && f.State != "delivering" && f.State != "checking" {
-				key := "cancel-" + f.ID
+				key := scope + "-cancel"
 				ui.Dynamic(func() {
 					a.sig.sidebarRev.Get()
 					label := a.t("flow.cancelRun")
@@ -125,7 +125,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 			case 1:
 				a.renderFlowList(p, f, c)
 			case 2:
-				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(320), s.Padding(16), s.Gap(12)).Children(func() { a.renderFlowResults(p, f, c, state) })
+				ui.ScrollView().Key(scope+"-results-scroll").Style(s.Width(s.Fill), s.MaxHeight(320), s.Padding(16), s.Gap(12)).Children(func() { a.renderFlowResults(p, f, c, state) })
 			}
 		})
 		components.Divider(p)
@@ -141,19 +141,19 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 				icon = icons.chevronD
 			}
 			label := fmt.Sprintf("%s · %d", a.t("flow.activity"), len(f.History))
-			components.GhostButton(p, label, icon, p.TextSecondary, open).Key("activity").Tooltip(a.t("flow.history")).OnClick(func() { c.activity.Set(!open) })
+			components.GhostButton(p, label, icon, p.TextSecondary, open).Key(scope + "-activity").Tooltip(a.t("flow.history")).OnClick(func() { c.activity.Set(!open) })
 			ui.Box().Style(s.Grow(1))
 			if c.inline {
-				components.GhostButton(p, a.t("flow.detail"), icons.external, p.TextSecondary, false).Key("open-run").OnClick(func() { a.showFlow(f) })
+				components.GhostButton(p, a.t("flow.detail"), icons.external, p.TextSecondary, false).Key(scope + "-open-run").OnClick(func() { a.showFlow(f) })
 			}
 		})
 		if open {
-			a.renderFlowHistory(p, f)
+			a.renderFlowHistory(p, f, scope)
 		}
 	})
 }
 
-func (a *App) renderFlowDecision(p components.Palette, f *config.Flow, state string) {
+func (a *App) renderFlowDecision(p components.Palette, f *config.Flow, c *flowConsole, state string) {
 	for _, i := range flowOrder(f) {
 		step := stepAt(f, i)
 		th := a.threadByID(step.ThreadID)
@@ -161,9 +161,18 @@ func (a *App) renderFlowDecision(p components.Palette, f *config.Flow, state str
 			continue
 		}
 		if msg, ap := th.pendingApprovalMessage(); ap != nil {
-			a.renderApprovalCard(p, a.focusedPane(), th, msg, ap)
+			// When rendering inline inside the same coordinator thread, renderMessage
+			// already renders this approval card directly above the flow card.
+			if c.inline && th.ID == c.hostThreadID {
+				return
+			}
+			pane := c.pane
+			if pane == nil {
+				pane = a.focusedPane()
+			}
+			a.renderApprovalCard(p, pane, th, msg, ap)
 		} else {
-			components.PrimaryButton(p, a.t("flow.input")+" · "+stepTitle(a, f, i), icons.arrowRight).OnClick(func() { a.openFlowThread(th.ID) })
+			components.PrimaryButton(p, a.t("flow.input")+" · "+stepTitle(a, f, i), icons.arrowRight).Key(c.scope + "-decision-input-" + stepSlug(f, i)).OnClick(func() { a.openFlowThread(th.ID) })
 		}
 		return
 	}
@@ -186,13 +195,13 @@ func (a *App) renderFlowFinding(p components.Palette, f *config.Flow, c *flowCon
 	if stepAt(f, i).ThreadID != "" {
 		inspect = func() { c.inspect(i) }
 	}
-	a.renderResultRow(p, flowSteps[i], label, report, false, inspect)
+	a.renderResultRow(p, c.scope+"-"+flowSteps[i], label, report, false, inspect)
 }
 
 // A source card stays with its request. In the separate coordinator chat,
 // the latest turn hosts the live card. The lead's checkout may be
 // provisioned without a planning turn, so the empty session hosts one too.
-func (a *App) renderInlineFlow(p components.Palette, th *Thread, msg *Message, key string) {
+func (a *App) renderInlineFlow(p components.Palette, pane *ChatPane, th *Thread, msg *Message, key string) {
 	ui.DynamicOn(func() *config.Flow {
 		a.trackChat(&th.outputRev)
 		if msg != nil && msg.IsUser {
@@ -219,10 +228,12 @@ func (a *App) renderInlineFlow(p components.Palette, th *Thread, msg *Message, k
 		c := newFlowConsole(f, selected)
 		c.inline = true
 		c.scope = key + "-flow-" + f.ID
+		c.hostThreadID = th.ID
+		c.pane = pane
 		c.editing = ui.NewSignal(false)
 		a.renderPlanDialog(p, f, c.editing)
 		c.inspect = func(i int) { a.showFlowMember(f, i) }
-		ui.Column().Key(key+"-flow-"+f.ID).Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 0), s.Gap(12)).Children(func() {
+		ui.Column().Key(c.scope).Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 0), s.Gap(12)).Children(func() {
 			ui.Dynamic(func() {
 				a.sig.flowRev.Get()
 				ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderFlowCardBody(p, f, c) })

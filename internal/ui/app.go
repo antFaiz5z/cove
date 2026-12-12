@@ -1303,8 +1303,24 @@ func (a *App) toggleLocale() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
+	a.ShowSettings = false
 	a.flow.page = ""
 	a.toggleSplitPane()
+}
+
+// ToggleSidebar returns to the workspace if needed and toggles the left sidebar.
+func (a *App) ToggleSidebar() {
+	a.ShowSettings = false
+	a.flow.page = ""
+	a.SidebarHidden = !a.SidebarHidden
+	a.closeRepoMenu()
+}
+
+// ToggleDiff returns to the workspace if needed and toggles the right Changes panel.
+func (a *App) ToggleDiff() {
+	a.ShowSettings = false
+	a.flow.page = ""
+	a.toggleDiffPanel()
 }
 
 // EffectiveFontSize returns the normalized base UI font size in [11, 18].
@@ -1440,6 +1456,9 @@ func expandHome(p string) string {
 // remote sync server, and the Hook server.
 func (a *App) Close() {
 	a.flow.closed = true
+	if a.flow.cancel != nil {
+		a.flow.cancel()
+	}
 	for _, cancel := range a.flow.checks {
 		cancel()
 	}
@@ -1864,7 +1883,15 @@ func (a *App) View() {
 		if a.sig.showSettings.Get() {
 			return "settings:" + loc + ":" + winLoc
 		}
-		return "workspace:" + a.sig.flowPage.Get() + ":" + loc + ":" + winLoc
+		return "workspace:" + loc + ":" + winLoc
+	}
+
+	flowViewKey := func() string {
+		page := a.sig.flowPage.Get()
+		if page == "detail" && a.flow.selected != nil {
+			return page + ":" + a.flow.selected.ID
+		}
+		return page
 	}
 
 	fontKey := func() string {
@@ -1884,19 +1911,21 @@ func (a *App) View() {
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						a.renderFlowRail(activePal)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-							if a.flow.page != "" {
-								a.renderFlowPage(activePal)
-								return
-							}
-							ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
-								func() { a.renderMainArea(activePal) },
-								func() {
-									ui.Split(a.sig.sidebarWidth,
-										func() { a.renderSidebar(activePal) },
-										func() { a.renderMainArea(activePal) },
-									).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
-								},
-							)
+							ui.DynamicOn(flowViewKey, func(viewKey string) {
+								if viewKey != "" {
+									a.renderFlowPage(activePal)
+									return
+								}
+								ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
+									func() { a.renderMainArea(activePal) },
+									func() {
+										ui.Split(a.sig.sidebarWidth,
+											func() { a.renderSidebar(activePal) },
+											func() { a.renderMainArea(activePal) },
+										).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
+									},
+								)
+							})
 						})
 					})
 				}
@@ -3414,6 +3443,7 @@ func (a *App) deleteSessionOnly(id string) {
 	title := t.displayTitle()
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.ID == id })
 	a.removeThreadFromTabs(id)
+	a.clearFlowThreadRefs(id)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
 	} else if len(a.Threads) == 0 {
@@ -3474,6 +3504,7 @@ func (a *App) forgetWorktree(id string) {
 	})
 	for _, rid := range removedIDs {
 		a.removeThreadFromTabs(rid)
+		a.clearFlowThreadRefs(rid)
 	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
@@ -3496,9 +3527,12 @@ func (a *App) removeRepo(repoID string) {
 	}
 	repoName := repo.Name
 	isDemo := repo.IsDemo
+	belongsToRepo := func(th *Thread) bool {
+		return th.RepoID == repoID || (th.Team != nil && th.Team.RepoID == repoID)
+	}
 	var threads []*Thread
 	for _, thread := range a.Threads {
-		if thread.RepoID == repoID {
+		if belongsToRepo(thread) {
 			threads = append(threads, thread)
 		}
 	}
@@ -3508,7 +3542,7 @@ func (a *App) removeRepo(repoID string) {
 
 	var removedIDs []string
 	for _, th := range a.Threads {
-		if th.RepoID != repoID {
+		if !belongsToRepo(th) {
 			continue
 		}
 		a.closeBackgroundThread(th)
@@ -3523,10 +3557,12 @@ func (a *App) removeRepo(repoID string) {
 		th.closeAgentTUI()
 		removedIDs = append(removedIDs, th.ID)
 	}
-	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.RepoID == repoID })
+	a.Threads = slices.DeleteFunc(a.Threads, belongsToRepo)
 	for _, tid := range removedIDs {
 		a.removeThreadFromTabs(tid)
+		a.clearFlowThreadRefs(tid)
 	}
+	a.removeFlowsForRepo(repoID)
 	a.Repos = removeRepoByID(a.Repos, repoID)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID

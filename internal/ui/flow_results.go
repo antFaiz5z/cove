@@ -97,13 +97,19 @@ func (a *App) renderFlowResults(p components.Palette, f *config.Flow, c *flowCon
 		if i == flowReview {
 			label = a.t("flow.review")
 		}
-		a.renderResultRow(p, flowSteps[i], label, text, step.Done, nil)
+		a.renderResultRow(p, c.scope+"-"+flowSteps[i], label, text, step.Done, nil)
 		hasReport = true
 	}
 	if hasReport {
 		components.Divider(p)
 	}
-	a.renderFlowDiff(p, f)
+	if f.Reviewed == "" && state == "checkpoint" {
+		if fixTh := a.threadByID(f.Steps[flowFix].ThreadID); fixTh != nil {
+			a.renderMemberFiles(p, fixTh, c.scope+"-checkpoint")
+			return
+		}
+	}
+	a.renderFlowDiff(p, f, c.scope+"-results")
 }
 
 func (a *App) renderResultRow(p components.Palette, key, label, report string, passed bool, inspect func()) {
@@ -117,7 +123,7 @@ func (a *App) renderResultRow(p components.Palette, key, label, report string, p
 			flowLabel(p, label)
 			if inspect != nil {
 				ui.Box().Style(s.Grow(1))
-				components.GhostButton(p, a.t("flow.findingDetails"), nil, p.TextSecondary, false).Key("finding-details").Style(s.Padding(2, 5)).OnClick(inspect)
+				components.GhostButton(p, a.t("flow.findingDetails"), nil, p.TextSecondary, false).Key("finding-details-" + key).Style(s.Padding(2, 5)).OnClick(inspect)
 			}
 		})
 		if report != "" {
@@ -128,7 +134,7 @@ func (a *App) renderResultRow(p components.Palette, key, label, report string, p
 	})
 }
 
-func (a *App) renderFlowDiff(p components.Palette, f *config.Flow) {
+func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string) {
 	if f.BaseSHA == "" || f.Reviewed == "" {
 		agentCaption(p, a.t("flow.noReview"))
 		return
@@ -139,29 +145,43 @@ func (a *App) renderFlowDiff(p components.Palette, f *config.Flow) {
 		return
 	}
 	root, base, reviewed := repo.Path, f.BaseSHA, f.Reviewed
-	ctx, cancel := context.WithCancel(context.Background())
-	ui.OnCleanup(cancel)
+	cacheKey := flowDiffKey{root: root, base: base, reviewed: reviewed}
+	selected := a.flowDiffSelected(scope)
 	type result struct {
 		files []*DiffFile
 		err   error
 	}
-	diff := ui.NewSignal[*result](nil)
-	// Read committed objects only. A late response belongs to its original view.
-	go func() {
-		changes, err := git.DiffBetweenRefs(ctx, root, base, reviewed)
-		files := make([]*DiffFile, 0, len(changes))
-		for _, ch := range changes {
-			if ctx.Err() != nil {
-				return
+	var initial *result
+	if cached, ok := a.flow.diffCache[cacheKey]; ok {
+		initial = &result{files: cached}
+	}
+	diff := ui.NewSignal[*result](initial)
+	if initial == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		ui.OnCleanup(cancel)
+		// Read committed objects only. A late response belongs to its original view.
+		go func() {
+			changes, err := git.DiffBetweenRefs(ctx, root, base, reviewed)
+			files := make([]*DiffFile, 0, len(changes))
+			for _, ch := range changes {
+				if ctx.Err() != nil {
+					return
+				}
+				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
 			}
-			files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
-		}
-		a.postOnUI(func() {
-			if ctx.Err() == nil && !a.flow.closed {
-				diff.Set(&result{files, err})
-			}
-		})
-	}()
+			a.postOnUI(func() {
+				if ctx.Err() == nil && !a.flow.closed {
+					if err == nil {
+						if a.flow.diffCache == nil {
+							a.flow.diffCache = make(map[flowDiffKey][]*DiffFile)
+						}
+						a.flow.diffCache[cacheKey] = files
+					}
+					diff.Set(&result{files, err})
+				}
+			})
+		}()
+	}
 	ui.Dynamic(func() {
 		res := diff.Get()
 		if res == nil {
@@ -182,17 +202,19 @@ func (a *App) renderFlowDiff(p components.Palette, f *config.Flow) {
 			ui.Box().Style(s.Grow(1))
 			ui.Text(fmt.Sprintf("%.7s → %.7s", base, reviewed)).Tooltip(base+" → "+reviewed).Style(s.Font(p.EffectiveMonoFont()), s.TextColor(p.TextMuted), s.FontSize(11), s.SingleLine(true))
 		})
-		renderFlowFiles(p, res.files)
+		renderFlowFiles(p, scope, selected, res.files)
 	})
 }
 
-func renderFlowFiles(p components.Palette, files []*DiffFile) {
-	selected := ui.NewSignal("")
+func renderFlowFiles(p components.Palette, scope string, selected *ui.Signal[string], files []*DiffFile) {
+	if selected == nil {
+		selected = ui.NewSignal("")
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 		for _, file := range files {
 			expanded := func() bool { return selected.Get() == file.Path }
-			ui.Column().Key("output-"+file.Path).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.ButtonBase().Key("change-"+file.Path).Label(file.Path).Tooltip(file.Path).Style(
+			ui.Column().Key(scope+"-output-"+file.Path).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.ButtonBase().Key(scope+"-change-"+file.Path).Label(file.Path).Tooltip(file.Path).Style(
 					s.Width(s.Fill), s.Padding(7, 8), s.Radius(8), s.Gap(9), s.Align(s.Center), s.Cursor(s.CursorPointer),
 					s.Background(func() s.Color {
 						if expanded() {
@@ -253,7 +275,7 @@ func renderFlowFileDiff(p components.Palette, file *DiffFile) {
 func recordFlow(f *config.Flow, state, step, provider string) {
 	if n := len(f.History); n > 0 {
 		last := f.History[n-1]
-		if last.State == state && last.Step == step && last.Provider == provider {
+		if last.State == state && ((last.Step == step && last.Provider == provider) || (step == "" && provider == "")) {
 			return
 		}
 	}
@@ -263,19 +285,22 @@ func recordFlow(f *config.Flow, state, step, provider string) {
 	}
 }
 
-func (a *App) renderFlowHistory(p components.Palette, f *config.Flow) {
+func (a *App) renderFlowHistory(p components.Palette, f *config.Flow, scope string) {
 	if len(f.History) == 0 {
 		flowLabel(p, a.t("flow."+a.flowStatus(f)))
+		return
 	}
-	for i := len(f.History) - 1; i >= 0; i-- {
-		event := f.History[i]
-		ui.Row().Key(fmt.Sprint("event-", i)).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			agentCaption(p, time.Unix(event.At, 0).Format("01-02 15:04:05"))
-			if event.Provider != "" {
-				renderProviderIcon(Provider(event.Provider), 15, p)
-			}
-			flowLabel(p, a.t("flow."+event.State))
-			agentCaption(p, event.Step)
-		})
-	}
+	ui.ScrollView().Key(scope+"-history-scroll").Style(s.Width(s.Fill), s.MaxHeight(260), s.Gap(6)).Children(func() {
+		for i := len(f.History) - 1; i >= 0; i-- {
+			event := f.History[i]
+			ui.Row().Key(fmt.Sprintf("%s-event-%d", scope, i)).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text(time.Unix(event.At, 0).Format("01-02 15:04:05")).Style(s.Font(p.EffectiveMonoFont()), s.FontFeatures(components.TabularNums), s.FontSize(11), s.TextColor(p.TextMuted), s.NoShrink(true))
+				if event.Provider != "" {
+					renderProviderIcon(Provider(event.Provider), 15, p)
+				}
+				flowLabel(p, a.t("flow."+event.State))
+				agentCaption(p, event.Step)
+			})
+		}
+	})
 }

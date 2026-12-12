@@ -34,10 +34,23 @@ func (th *Thread) inboxState() string {
 	return ""
 }
 
+func (a *App) flowStepThreads() map[string]bool {
+	owned := make(map[string]bool)
+	for _, f := range a.flow.runs {
+		for i := range firstTask + len(f.Tasks) {
+			if tid := stepAt(f, i).ThreadID; tid != "" {
+				owned[tid] = true
+			}
+		}
+	}
+	return owned
+}
+
 func (a *App) hasInboxItems() bool {
 	a.sig.sidebarRev.Get()
+	covered := a.flowStepThreads()
 	for _, th := range a.Threads {
-		if th.inboxState() != "" {
+		if state := th.inboxState(); state != "" && (!covered[th.ID] || state == "async") {
 			return true
 		}
 	}
@@ -58,18 +71,11 @@ type inboxItem struct {
 func (a *App) inboxItems() []inboxItem {
 	a.sig.sidebarRev.Get()
 	var actions, unread []inboxItem
-	covered := make(map[string]bool)
+	covered := a.flowStepThreads()
 	for _, f := range a.flow.runs {
 		state := a.flowStatus(f)
 		if !flowNeedsAction(state) {
 			continue
-		}
-		// A flow links to its step sessions. Count a gate once, even when
-		// the underlying conversation is also marked unread.
-		for i := range firstTask + len(f.Tasks) {
-			if step := stepAt(f, i); step.Running {
-				covered[step.ThreadID] = true
-			}
 		}
 		actions = append(actions, inboxItem{
 			key: "flow-" + f.ID, title: f.Goal, state: state,
@@ -139,6 +145,9 @@ func (item inboxItem) category() int {
 }
 
 func (a *App) renderInbox(p components.Palette) {
+	if a.flow.inboxCategory == nil {
+		a.flow.inboxCategory = ui.NewSignal(inboxAll)
+	}
 	selected := a.flow.inboxCategory
 	collapsed := ui.NewSignal(false)
 	query := ui.NewSignal("")
@@ -317,7 +326,7 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(p.Unread))
 		default:
 			color := flowStateColor(p, item.state)
-			components.Badge(color.Alpha(.11), color, a.t("flow."+item.state))
+			components.Badge(flowStateBg(p, item.state), color, a.t("flow."+item.state))
 		}
 		ui.Icon(icons.chevronR).Style(s.FontSize(13), s.TextColor(p.TextMuted))
 	})

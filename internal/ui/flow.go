@@ -25,6 +25,10 @@ const (
 var flowSteps = [6]string{"plan", "front", "back", "test", "review", "fix"}
 var flowRoles = [6]int{0, 1, 2, 0, 3, 2}
 
+type flowDiffKey struct {
+	root, base, reviewed string
+}
+
 type flowWorkspace struct {
 	initialMember int
 	// A single user-authorized repair turn, never restored from preferences.
@@ -32,9 +36,12 @@ type flowWorkspace struct {
 	workerCap     int
 	plan          []planRow
 	launches      map[*config.FlowStep]*int
-	prTitle       *ui.Signal[string]
+	prTitles      map[string]*ui.Signal[string]
+	diffCache     map[flowDiffKey][]*DiffFile
+	diffSelected  map[string]*ui.Signal[string]
 	check         *ui.Signal[string]
 	checks        map[*config.Flow]context.CancelFunc
+	verifyErrors  map[*config.Flow]string
 	roles         []config.AgentRole
 	runs          []*config.Flow
 	page          string
@@ -49,19 +56,94 @@ type flowWorkspace struct {
 	filter, project string
 	list            bool
 	closed          bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+}
+
+// Initialize on the UI thread before starting workers so Close always sees the cancel function.
+func (a *App) flowCtx() context.Context {
+	if a.flow.ctx == nil {
+		a.flow.ctx, a.flow.cancel = context.WithCancel(context.Background())
+	}
+	return a.flow.ctx
+}
+
+// pauseUnattachedFlowRuns pauses any restored flow step that stayed Running
+// because its backgroundRun was not reattached (e.g., daemon unavailable).
+func (a *App) pauseUnattachedFlowRuns() {
+	changed := false
+	for _, f := range a.flow.runs {
+		pausedAny := false
+		for i := range firstTask + len(f.Tasks) {
+			step := stepAt(f, i)
+			if !step.Running {
+				continue
+			}
+			th := a.threadByID(step.ThreadID)
+			if th == nil || th.RunHandle == nil {
+				step.Running = false
+				step.Previous = step.ThreadID
+				if f.Phase == "build" {
+					step.Hold = "paused"
+				}
+				pausedAny = true
+			}
+		}
+		if pausedAny {
+			if f.Phase == "build" && batchComplete(f) {
+				f.State = "integrate"
+			} else if !flowRunning(f) {
+				f.State = "paused"
+			}
+			recoverIdlePhase(f)
+			changed = true
+		}
+	}
+	if changed {
+		a.flowChanged()
+	}
 }
 
 func (a *App) savedFlows() []config.Flow {
 	out := make([]config.Flow, 0, len(a.flow.runs))
-	// Dependency lists are immutable. Snapshot mutable task progress before async writes.
+	// Snapshot mutable slices and pointer fields before async preference writes.
 	for _, f := range a.flow.runs {
 		snapshot := *f
 		snapshot.Tasks = slices.Clone(f.Tasks)
+		snapshot.Workers = slices.Clone(f.Workers)
+		if f.Tester != nil {
+			tester := *f.Tester
+			snapshot.Tester = &tester
+		}
 		snapshot.PastThreads = slices.Clone(f.PastThreads)
 		snapshot.History = slices.Clone(f.History)
 		out = append(out, snapshot)
 	}
 	return out
+}
+
+func (a *App) flowPRTitle(f *config.Flow) *ui.Signal[string] {
+	if a.flow.prTitles == nil {
+		a.flow.prTitles = make(map[string]*ui.Signal[string])
+	}
+	sig := a.flow.prTitles[f.ID]
+	if sig == nil {
+		sig = ui.NewSignal(truncateRunes(strings.Split(f.Goal, "\n")[0], 100))
+		a.flow.prTitles[f.ID] = sig
+	}
+	return sig
+}
+
+func (a *App) flowDiffSelected(scope string) *ui.Signal[string] {
+	if a.flow.diffSelected == nil {
+		a.flow.diffSelected = make(map[string]*ui.Signal[string])
+	}
+	sig := a.flow.diffSelected[scope]
+	if sig == nil {
+		sig = ui.NewSignal("")
+		a.flow.diffSelected[scope] = sig
+	}
+	return sig
 }
 
 func (a *App) restoreFlows(p config.Preferences) {
@@ -268,7 +350,11 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i < firstTask {
 		instruction = flowSteps[i]
 	}
-	parts := []string{a.t("flow.instruction." + instruction), role.Prompt, f.Goal, f.Feedback}
+	feedback := ""
+	if i == flowFix {
+		feedback = f.Feedback
+	}
+	parts := []string{a.t("flow.instruction." + instruction), role.Prompt, f.Goal, feedback}
 	if i >= firstTask {
 		parts[2] = a.t("flow.reference") + "\n" + f.Goal
 	}
@@ -282,6 +368,9 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i == flowTest || i == flowReview || i == flowFix {
 		parts = append(parts, taskSummary(f))
 		if i == flowFix {
+			if verifyErr := a.flow.verifyErrors[f]; verifyErr != "" {
+				parts = append(parts, verifyErr)
+			}
 			parts = append(parts, f.RepairOwner)
 		} else {
 			parts = append(parts, a.t("flow.verdict"))
@@ -290,15 +379,21 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i == flowReview && f.BaseSHA != "" {
 		parts = append(parts, "git diff "+f.BaseSHA+"..."+f.Reviewed)
 	}
-	if f.Phase == "split" {
+	if i == flowPlan && f.Phase == "split" {
 		parts[0] = a.taskContract(f)
 		dependencies[flowPlan] = []int{flowPlan}
 	}
 	var deps []int
 	if i >= firstTask {
+		// Include Phase 1 architecture/interface analysis (pinned via ReportID) without leaking split JSON.
+		if f.Steps[flowPlan].ReportID != "" {
+			deps = append(deps, flowPlan)
+		}
 		// The approved plan can differ from the original JSON in the planning session.
 		for _, id := range f.Tasks[i-firstTask].DependsOn {
-			deps = append(deps, ownerIndex(f, id))
+			if j := ownerIndex(f, id); j >= 0 && !slices.Contains(deps, j) {
+				deps = append(deps, j)
+			}
 		}
 	} else if i == flowTest {
 		deps = append(workerIndexes(f), flowFix)
@@ -387,7 +482,6 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 	case "build":
 		for _, i := range readyWorkers(f) {
 			if !workerFinished(stepAt(f, i)) {
-				stepAt(f, i).Hold, stepAt(f, i).Problem = "", ""
 				jobs = append(jobs, i)
 			}
 		}
@@ -414,7 +508,6 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 	if len(jobs) == 0 {
 		return
 	}
-	f.Phase = phase
 
 	repo := a.repoByID(f.RepoID)
 	if repo == nil || repo.IsDemo || repo.NonGit || a.Runner == nil {
@@ -427,6 +520,21 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			return
 		}
 	}
+	if phase == "fix" && f.Phase == "verify" && f.Error != "" {
+		if a.flow.verifyErrors == nil {
+			a.flow.verifyErrors = map[*config.Flow]string{}
+		}
+		if a.flow.verifyErrors[f] == "" {
+			a.flow.verifyErrors[f] = strings.TrimSpace(f.CheckCommand + "\n" + f.Error)
+		}
+	}
+	// Only clear per-worker pause/error holds after all pre-flight checks pass.
+	if phase == "build" {
+		for _, i := range jobs {
+			stepAt(f, i).Hold, stepAt(f, i).Problem = "", ""
+		}
+	}
+	f.Phase = phase
 	root, base, setup := repo.Path, f.Base, a.RunSetupScript
 	continuation, diverged := f.ContinueSHA, a.t("team.diverged")
 	baseSHA := f.BaseSHA
@@ -450,8 +558,8 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 	f.State = "queued"
 	f.Error = ""
 	a.flowTransition(f)
+	ctx := a.flowCtx()
 	go func() {
-		ctx := context.Background()
 		var err error
 		ready := make([]bool, len(trees))
 		var rev, origin string
@@ -569,7 +677,9 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			th := a.flowThread(f, i, trees[0])
 			stepAt(f, i).Running = true
 			stepAt(f, i).Done = false
-			stepAt(f, i).ReportID = ""
+			if !(i == flowPlan && phase == "split") {
+				stepAt(f, i).ReportID = ""
+			}
 			recordFlow(f, phase, stepTitle(a, f, i), string(th.Provider))
 			a.dispatchPromptToThread(nil, th, a.flowPrompt(f, i), nil, nil)
 			if approvedHead != "" && th.runningMessage != nil && stepAt(f, i).Running {
@@ -589,9 +699,17 @@ func (a *App) flowThread(f *config.Flow, i int, tree git.Checkout) *Thread {
 	if th := a.threadByID(stepAt(f, i).ThreadID); th != nil && th.Provider == provider && th.ModelID == role.Model {
 		return th
 	}
+	mode := agent.NormalizePermissionMode(agent.Provider(provider), a.DefaultModes[provider])
+	if i == flowPlan || i == flowReview {
+		// Read-only steps should run in plan/read-only mode when supported by the provider.
+		mode = agent.NormalizePermissionMode(agent.Provider(provider), agent.ModePlan)
+	} else if mode == agent.ModePlan || mode == agent.ModeCodexReadOnly {
+		// Edit/test steps cannot proceed if the user's global default is read-only.
+		mode = agent.NormalizePermissionMode(agent.Provider(provider), "")
+	}
 	th := &Thread{ID: a.nextID("th"), RepoID: f.RepoID, Title: taskLabel(a, f, i) + " · " + truncateRunes(f.Goal, 40),
 		Branch: tree.Branch, WorktreePath: tree.Path, BaseBranch: f.Base, Workspace: WorkspaceWorktree, Status: StatusReady,
-		Provider: provider, ModelLabel: modelLabelFor(provider), ModelID: role.Model, Mode: agent.NormalizePermissionMode(agent.Provider(provider), a.DefaultModes[provider])}
+		Provider: provider, ModelLabel: modelLabelFor(provider), ModelID: role.Model, Mode: mode}
 	a.Threads = append([]*Thread{th}, a.Threads...)
 	s := stepAt(f, i)
 	if s.ThreadID != "" {
@@ -641,11 +759,15 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 			switch i {
 			case flowPlan:
 				if f.Phase == "plan" {
+					// Pin the Phase 1 architecture/interface message so planned tasks receive it without split JSON.
+					f.Steps[flowPlan].ReportID = m.ID
 					a.startFlow(f, "split")
 					return
 				}
 				f.State = "confirm"
 			case flowFix:
+				// Clear single-round repair feedback once consumed so later turns are not polluted.
+				f.Feedback = ""
 				f.State = "checkpoint"
 				// A queued follow-up has a different message and requires a new confirmation.
 				if grant.message == m && !a.flowBusy(f) {
@@ -659,6 +781,72 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 			a.flowTransition(f)
 			return
 		}
+	}
+}
+
+func (a *App) clearFlowThreadRefs(threadID string) {
+	if threadID == "" {
+		return
+	}
+	changed := false
+	for _, f := range a.flow.runs {
+		if f.Source == threadID {
+			f.Source = ""
+			changed = true
+		}
+		for i := range firstTask + len(f.Tasks) {
+			st := stepAt(f, i)
+			if st.ThreadID == threadID {
+				st.ThreadID = ""
+				st.Running = false
+				changed = true
+			}
+			if st.Previous == threadID {
+				st.Previous = ""
+				changed = true
+			}
+		}
+	}
+	if changed {
+		a.flowChanged()
+	}
+}
+
+func (a *App) deleteFlow(f *config.Flow) {
+	if f == nil {
+		return
+	}
+	for i := range firstTask + len(f.Tasks) {
+		st := stepAt(f, i)
+		if st.Running {
+			st.Running = false
+			a.stopWorker(st)
+		}
+	}
+	delete(a.flow.autoFix, f)
+	delete(a.flow.prTitles, f.ID)
+	a.flow.runs = slices.DeleteFunc(a.flow.runs, func(x *config.Flow) bool { return x == f })
+	if a.flow.selected == f {
+		a.flow.selected = nil
+		if a.flow.page == "detail" || a.flow.page == "editPlan" {
+			a.flow.page = "center"
+		}
+	}
+	a.flowChanged()
+}
+
+func (a *App) removeFlowsForRepo(repoID string) {
+	if repoID == "" {
+		return
+	}
+	var toRemove []*config.Flow
+	for _, f := range a.flow.runs {
+		if f.RepoID == repoID {
+			toRemove = append(toRemove, f)
+		}
+	}
+	for _, f := range toRemove {
+		a.deleteFlow(f)
 	}
 }
 
@@ -729,8 +917,8 @@ func (a *App) integrateApproved(f *config.Flow, approvedHead string) {
 	f.State = "merging"
 	f.Error = ""
 	a.flowTransition(f)
+	ctx := a.flowCtx()
 	go func() {
-		ctx := context.Background()
 		err := target.Validate(ctx, root)
 		if err == nil && approvedHead != "" && git.HeadSHA(ctx, target.Path) != approvedHead {
 			a.runOnUI(func() {
@@ -766,6 +954,9 @@ func (a *App) integrateApproved(f *config.Flow, approvedHead string) {
 					return
 				}
 			}
+			// Reset single-round quota fallbacks before entering a fresh verification cycle.
+			f.Steps[flowTest].Backup = ""
+			f.Steps[flowReview].Backup = ""
 			f.State = "verify"
 			a.verifyFlow(f)
 		})
@@ -787,8 +978,9 @@ func (a *App) mergeFlow(f *config.Flow) {
 	f.Phase = "merge"
 	f.Error = ""
 	a.flowTransition(f)
+	ctx := a.flowCtx()
 	go func() {
-		err := git.FastForwardBranch(context.Background(), root, base, target, rev)
+		err := git.FastForwardBranch(ctx, root, base, target, rev)
 		a.runOnUI(func() {
 			if a.flow.closed {
 				return

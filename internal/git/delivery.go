@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -39,6 +40,9 @@ func (d Delivery) status(pr pullStatus) (string, error) {
 	case "OPEN":
 	default:
 		return "", errors.New("unknown PR state")
+	}
+	if pr.MergeStateStatus == "DIRTY" {
+		return "", errors.New("PR has merge conflicts with base branch")
 	}
 	if len(pr.StatusCheckRollup) == 0 {
 		return "ciNone", nil
@@ -76,7 +80,17 @@ func (d Delivery) command(ctx context.Context, args ...string) (string, error) {
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("gh pr %s: %w", args[1], err)
+		sub := "command"
+		if len(args) > 1 {
+			sub = args[1]
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if detail := strings.TrimSpace(string(ee.Stderr)); detail != "" {
+				return "", fmt.Errorf("gh pr %s: %s", sub, detail)
+			}
+		}
+		return "", fmt.Errorf("gh pr %s: %w", sub, err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

@@ -197,7 +197,17 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 		rows = max(rows, len(level))
 	}
 	height := float32(rows)*nodeHeight + float32(rows-1)*26 + 40
-	frame := ui.Row().Style(s.Width(s.Fill), s.Height(height), s.Overflow(s.ScrollX), s.Background(p.Background))
+	maxH := float32(360)
+	if panel.inline {
+		maxH = 280
+	}
+	frameH := height
+	overflow := s.ScrollX
+	if frameH > maxH {
+		frameH = maxH
+		overflow = s.ScrollBoth
+	}
+	frame := ui.Row().Style(s.Width(s.Fill), s.Height(frameH), s.Overflow(overflow), s.Background(p.Background))
 	size := frame.Size()
 	frame.Children(func() {
 		ui.Dynamic(func() {
@@ -228,7 +238,7 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 				}
 			}).Children(func() {
 				for n, level := range levels {
-					ui.Column().Key(fmt.Sprint("level-", n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(26)).Children(func() {
+					ui.Column().Key(fmt.Sprintf("%s-level-%d", panel.scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(26)).Children(func() {
 						for _, index := range level {
 							a.renderGraphNode(p, f, panel, index, w)
 						}
@@ -294,10 +304,10 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 	if i >= firstTask {
 		full = stepTitle(a, f, i)
 	}
-	ui.ButtonBase().Key("node-"+stepSlug(f, i)).Label(title).Tooltip(full).Style(
+	ui.ButtonBase().Key(panel.scope+"-node-"+stepSlug(f, i)).Label(title).Tooltip(full).Style(
 		s.Width(width), s.Height(nodeHeight), s.Padding(11, 12), s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.SpaceBetween),
 		s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(func() s.Color {
-			if panel.open.Get() && (panel.member.Get() == session || panel.member.Get() == i) {
+			if !panel.inline && panel.open.Get() && (panel.member.Get() == session || panel.member.Get() == i) {
 				return p.Text
 			}
 			return p.BorderStrong

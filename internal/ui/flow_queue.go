@@ -1,12 +1,12 @@
 package coveui
 
 import (
-	"context"
 	"regexp"
 	"slices"
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"cove/internal/git"
 )
 
 func workerLimit(f *config.Flow) int {
@@ -24,7 +24,13 @@ func batchComplete(f *config.Flow) bool {
 }
 
 func editableWorker(f *config.Flow, i int) bool {
-	if f.Archived || f.Phase != "build" || !slices.Contains(readyWorkers(f), i) {
+	if f.Archived || !slices.Contains(readyWorkers(f), i) {
+		return false
+	}
+	if f.Phase == "integrate" && f.State == "failed" {
+		return true
+	}
+	if f.Phase != "build" {
 		return false
 	}
 	switch f.State {
@@ -98,9 +104,14 @@ func (a *App) resumeWorker(f *config.Flow, i int) {
 		a.toast(a.t("confirm.worktreeBusy"))
 		return
 	}
+	if a.budgetReached(f) {
+		a.toast(a.t("flow.budgetHit"))
+		return
+	}
 	step.Done, step.Skipped = false, false
 	step.Hold, step.Problem = "", ""
-	if step.ThreadID == "" && !flowRunning(f) {
+	f.Phase = "build"
+	if step.ThreadID == "" && a.flowCheckout(f, flowPlan).Path == "" && !flowRunning(f) {
 		a.startFlow(f, "build")
 		return
 	}
@@ -165,11 +176,22 @@ func (a *App) scheduleBatch(f *config.Flow) {
 		}
 		repo := a.repoByID(f.RepoID)
 		tree := a.flowCheckout(f, i)
-		if tree.Path == "" || repo == nil {
+		leadTree := a.flowCheckout(f, flowPlan)
+		needsCreate := false
+		if tree.Path == "" {
+			if s.ThreadID == "" && repo != nil && leadTree.Path != "" {
+				slug := stepSlug(f, i)
+				tree = git.Checkout{Path: a.computeWorktreePath(*repo, slug), Branch: "task/" + slug}
+				needsCreate = true
+			} else {
+				s.Hold, s.Problem = "failed", a.t("flow.missing")
+				continue
+			}
+		} else if repo == nil {
 			s.Hold, s.Problem = "failed", a.t("flow.missing")
 			continue
 		}
-		root := repo.Path
+		root, setup := repo.Path, a.RunSetupScript
 		s.Running = true
 		slots--
 		// An old validation can return after pause and immediate resume.
@@ -178,14 +200,30 @@ func (a *App) scheduleBatch(f *config.Flow) {
 		}
 		ticket := new(int)
 		a.flow.launches[s] = ticket
+		ctx := a.flowCtx()
 		go func() {
-			err := tree.Validate(context.Background(), root)
+			var err error
+			if needsCreate {
+				var start string
+				start, err = leadTree.CleanHead(ctx)
+				if err == nil {
+					tree.Branch, tree.Path, _, err = git.CreateWorktree(ctx, root, tree.Path, tree.Branch, start, setup)
+				}
+			}
+			if err == nil {
+				err = tree.Validate(ctx, root)
+			}
 			a.runOnUI(func() {
 				if a.flow.closed || a.flow.launches[s] != ticket {
 					return
 				}
 				delete(a.flow.launches, s)
-				th := a.threadByID(s.ThreadID)
+				var th *Thread
+				if needsCreate && err == nil {
+					th = a.flowThread(f, i, tree)
+				} else {
+					th = a.threadByID(s.ThreadID)
+				}
 				switch {
 				case err != nil:
 					s.Problem = err.Error()
@@ -242,7 +280,7 @@ func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
 	if m.outcome == agent.TurnCancelled || m.outcome == agent.TurnInterrupted {
 		state = "paused"
 		s.Previous = s.ThreadID
-	} else if quotaStatus.MatchString(reason) {
+	} else if m.lastError != "" && quotaStatus.MatchString(m.lastError) {
 		state = "quota"
 		// Only the explicitly selected provider may receive a handoff, once.
 		if f.Fallback != "" && s.Backup == "" && f.Fallback != stepRole(f, i).Provider && a.canSelectAgent(Provider(f.Fallback)) {
