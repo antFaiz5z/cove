@@ -156,9 +156,43 @@ func TestFlowExecution(t *testing.T) {
 	if !strings.Contains(review.req.Prompt, "tests passed") {
 		t.Fatal("missing test results")
 	}
+	finish(review, "Add a sample check\nCOVE_REVISE three")
+	if f.State != "revise" || len(runner) > 0 {
+		t.Fatal("review did not wait for dispatch", f.State)
+	}
+	for _, label := range []string{"Commit this fix and re-review automatically", "Assign to Codex"} {
+		if err := uiTest.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secondFix := next()
+	if !strings.Contains(secondFix.req.Prompt, "Add a sample check") {
+		t.Fatal("lost finding")
+	}
+	if err := os.WriteFile(filepath.Join(secondFix.req.WorktreePath, "check"), []byte("example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finish(secondFix, "Added check")
+	finish(next(), "tests passed\nCOVE_PASS")
+	review = next()
+	if !strings.Contains(runSyntheticGit(t, review.req.WorktreePath, "ls-tree", "--name-only", "HEAD"), "check") {
+		t.Fatal("uncommitted review")
+	}
 	finish(review, "Review notes\nCOVE_PASS")
 	if f.State != "accept" {
 		t.Fatal("did not await human acceptance", f.State)
+	}
+	reviewThread := a.threadByID(f.Steps[flowReview].ThreadID)
+	reviewThread.Messages = append(reviewThread.Messages, &Message{ID: "manual-reply", Text: "Later manual note"})
+	if err := uiTest.Click(a.t("flow.results")); err != nil {
+		t.Fatal(err)
+	}
+	if !uiTest.HasText("Review notes") || uiTest.HasText("Later manual note") {
+		t.Fatal("manual chat overwrote the review report")
+	}
+	frameUntil(t, uiTest, "reviewed diff", func() bool { _, one := uiTest.Find("one"); _, two := uiTest.Find("two"); return one && two })
+	if err := uiTest.Click("one"); err != nil {
+		t.Fatal(err)
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "flow-review.png"), uiTest.Image())
@@ -211,6 +245,7 @@ func TestFlowNavigation(t *testing.T) {
 			t.Fatal("missing planning")
 		}
 		click("取消")
+		click("Agents")
 		click("角色库")
 		click("新建角色")
 		a.flow.name.Set("Example")
@@ -663,7 +698,7 @@ func TestFlowRoleProviderPicker(t *testing.T) {
 			t.Fatal("provider selection did not update the model and close")
 		}
 		click("保存角色")
-		if len(a.flow.roles) != 1 || a.flow.roles[0].Model != "example-default" || a.flow.roles[0].Provider != "claude" || a.flow.page != "roles" {
+		if len(a.flow.roles) != 1 || a.flow.roles[0].Model != "example-default" || a.flow.roles[0].Provider != "claude" || a.flow.page != "agents" {
 			t.Fatal("unexpected edit result")
 		}
 	}

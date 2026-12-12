@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -210,5 +211,97 @@ func TestInboxUnreadBehindForegroundWindow(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(a.t("inbox.empty")) {
 		t.Error("reading the last conversation should clear the inbox")
+	}
+}
+
+func TestInboxAsyncFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		finish bool
+	}{{"zh-Hans", false}, {"en", true}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(!tc.finish, tc.locale)
+			defer a.Close()
+			th := a.activeThread()
+			th.IsDemo, th.Provider, th.Status, th.Workspace = false, ProviderCodex, StatusRunning, WorkspaceQuick
+			m := &Message{ID: "fixture-turn", ThinkingLive: true}
+			th.Title, th.Messages, th.runningMessage = "Sample question", []*Message{m}, m
+			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithSteer(func(string, []string) bool { return true })
+			defer func() { th.RunHandle = nil }()
+			a.NotifyApproval, a.NotifyComplete = false, false
+			tt.SetWindowActive(true)
+			a.goFlow("inbox")
+			tt.Frame()
+			a.applyAgentEvent(th, m, mockAsyncQuestion(), nil, false)
+			tt.Frame()
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !th.Unread || th.Status != StatusRunning || th.actionState() != "" {
+				t.Fatal("optional question must leave the hidden chat running")
+			}
+			click(th.Title)
+			if th.Unread {
+				t.Fatal("opening the question should clear unread")
+			}
+			if tc.finish {
+				a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+				tt.Frame()
+			}
+			a.goFlow("inbox")
+			tt.Frame()
+			counts := countInboxItems(a.inboxItems())
+			if counts[inboxAll] != 1 || counts[inboxFollowUp] != 1 || counts[inboxUnread] != 0 || !a.hasInboxItems() {
+				t.Fatalf("unanswered question must survive reading, counts=%v pending=%d", counts, th.pendingAsyncQuestions())
+			}
+			click(a.t("inbox.followUp"))
+			if !tt.HasText(a.tf("chat.pendingQuestions", map[string]any{"count": 1})) {
+				t.Fatal("missing question badge")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tt.Advance(5 * time.Second)
+				tt.Advance(300 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "inbox-async-"+tc.locale+".png"), tt.Image())
+			}
+			click(th.Title)
+			if tc.finish {
+				click(a.t("chat.questionSkip"))
+			} else {
+				click("2. Square")
+				click(a.t("chat.questionSubmit"))
+			}
+			a.goFlow("inbox")
+			tt.Frame()
+			if th.pendingAsyncQuestions() != 0 || a.hasInboxItems() || len(a.inboxItems()) != 0 || !tt.HasText(a.t("inbox.empty")) {
+				t.Fatal("resolved follow-up still in inbox")
+			}
+		})
+	}
+}
+
+func TestInboxAsyncAlongsideApproval(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.NotifyApproval = false
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
+	m := &Message{ID: "example", ThinkingLive: true}
+	th.Messages, th.runningMessage = []*Message{m}, m
+	other := &Thread{ID: "review", Status: StatusWaiting, Messages: []*Message{{Approvals: []*ApprovalCard{{ID: "sample", State: ApprovalPending}}}}}
+	a.Threads = append(a.Threads, other)
+	f := a.newFlow(a.Repos[0], "Example workflow", [4]config.AgentRole{})
+	f.State = "build"
+	f.Steps[flowFront] = config.FlowStep{ThreadID: th.ID, Running: true}
+	f.Steps[flowBack] = config.FlowStep{ThreadID: other.ID, Running: true}
+	a.goFlow("inbox")
+	tt.Frame()
+	a.applyAgentEvent(th, m, mockAsyncQuestion(), nil, false)
+	tt.Frame()
+	counts := countInboxItems(a.inboxItems())
+	if a.flowStatus(f) != "authorize" || counts[inboxAll] != 2 || counts[inboxApprovals] != 1 || counts[inboxFollowUp] != 1 {
+		t.Fatalf("another step's approval hid an independent follow-up: %v, %s", counts, a.flowStatus(f))
 	}
 }

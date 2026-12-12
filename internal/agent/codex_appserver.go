@@ -710,6 +710,7 @@ func startCodexAppServerWithArgs(
 					emit(Event{
 						Kind: EventUsage,
 						Usage: &UsageStats{
+							SessionTotal:   true,
 							InputTokens:    t.InputTokens,
 							OutputTokens:   t.OutputTokens,
 							CachedTokens:   t.CachedInputTokens,

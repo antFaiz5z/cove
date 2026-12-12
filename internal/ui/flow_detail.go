@@ -38,7 +38,11 @@ func (a *App) openFlowThread(id string) {
 	a.selectThread(id)
 }
 
-func (a *App) renderFlowDetail(p components.Palette, f *config.Flow) {
+func canEditAssignments(state string) bool {
+	return state == "confirm" || state == "quota" || state == "failed" || state == "paused"
+}
+
+func (a *App) renderFlowDetail(p components.Palette, f *config.Flow, panel *flowConsole) {
 	if f == nil {
 		return
 	}
@@ -53,68 +57,35 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow) {
 		color := laneColor(p, flowLane(state))
 		components.Badge(color.Alpha(.12), color, a.t("flow."+state))
 	})
-	ui.Text(f.Goal).Style(s.Width(s.Fill), s.FontSize(16), s.TextColor(p.Text))
-	if f.Error != "" {
+	ui.Box().Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(90)), s.Radius(14), s.Background(p.SurfaceMuted), s.Padding(11, 15)).Children(func() {
+		ui.Text(f.Goal).Style(s.FontSize(14), s.TextColor(p.Text))
+	})
+	a.renderFlowCardBody(p, f, panel)
+	if state == "confirm" || state == "draft" || state == "pending" || state == "paused" {
+		a.renderRunOptions(p, f)
+	}
+	if canEditAssignments(state) {
+		components.Inset(p).Style(s.Padding(12), s.Gap(7)).Children(func() { a.renderRolePickers(p, &f.Roles, f) })
+	}
+}
+
+func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowConsole, state string) {
+	if state == "authorize" || state == "input" {
+		a.renderFlowDecision(p, f, state)
+		return
+	}
+	// The results view already shows the full finding alongside its report.
+	if state == "revise" && (panel.view.Get() != 2 || f.Phase == "verify") {
+		a.renderFlowFinding(p, f, panel)
+	}
+
+	if f.Error != "" && state != "revise" {
 		ui.Text(truncateRunes(f.Error, 600)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
 	}
-	components.Card(p).Style(s.Padding(16), s.Gap(12)).Children(func() {
-		order := append([]int{flowPlan}, workerIndexes(f)...)
-		for _, i := range append(order, flowTest, flowReview, flowFix) {
-			k := stepSlug(f, i)
-			if i < firstTask {
-				k = flowSteps[i]
-			}
-			step := stepAt(f, i)
-			if i == flowFix && step.ThreadID == "" {
-				continue
-			}
-			role := stepRole(f, i)
-			th := a.threadByID(step.ThreadID)
-			ui.Row().Key("step-"+k).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				renderProviderIcon(Provider(role.Provider), 16, p)
-				ui.Text(stepTitle(a, f, i)).Tooltip(stepTitle(a, f, i)).Style(s.TextColor(p.Text), s.FontSize(13), s.SingleLine(true), s.MinWidth(0), s.MaxWidth(310))
-				if i >= firstTask && len(f.Tasks[i-firstTask].DependsOn) > 0 {
-					ui.Text("← "+strings.Join(f.Tasks[i-firstTask].DependsOn, ", ")).Style(s.TextColor(p.TextMuted), s.FontSize(11), s.SingleLine(true), s.MinWidth(0))
-				}
-				name := role.Name
-				if name == "" {
-					name = modelLabelFor(Provider(role.Provider))
-				}
-				ui.Text(name).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
-				if editableWorker(f, i) {
-					a.renderWorkerActions(p, f, i, k)
-				}
-				if th != nil {
-					if !editableWorker(f, i) {
-						ui.Text(th.Branch).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.Font(p.EffectiveMonoFont()), s.SingleLine(true), s.MinWidth(0))
-					}
-					if f.Archived && th.isWorktree() && (i == flowPlan || i == flowFront || i == flowBack || i >= firstTask) {
-						components.SecondaryButton(p, a.t("flow.cleanup"), nil).Key("cleanup-" + k).OnClick(func() { a.openFlowThread(th.ID); a.requestDeleteWorktree(th); a.Sync() })
-					}
-					if step.Done {
-						ui.Icon(icons.check).Style(s.FontSize(14), s.TextColor(p.Success))
-					}
-					if step.Running {
-						ui.Icon(icons.terminal).Style(s.FontSize(14), s.TextColor(p.Link))
-					}
-					components.SecondaryButton(p, a.t("flow.session"), icons.chevronR).Key("flow-chat-" + k).OnClick(func() { a.openFlowThread(th.ID) })
-				} else if step.ThreadID != "" {
-					ui.Text(a.t("flow.missing")).Style(s.TextColor(p.Warning), s.FontSize(11))
-				}
-			})
-			if step.Skipped && !editableWorker(f, i) {
-				ui.Text(a.t("flow.skipped")).Key("skipped-"+k).Style(s.TextColor(p.TextSecondary), s.FontSize(12))
-			}
-			if step.Problem != "" {
-				ui.Text(truncateRunes(step.Problem, 200)).Key("problem-"+k).Style(s.FontSize(12), s.Width(s.Fill), s.TextColor(p.Danger))
-			}
-			if th != nil && step.Done && ((i == flowPlan && len(f.Tasks) == 0) || i == flowTest || i == flowReview) && len(th.Messages) > 0 {
-				ui.Text(truncateRunes(th.Messages[len(th.Messages)-1].Text, 420)).Key("result-"+k).Style(s.Width(s.Fill), s.TextColor(p.TextSecondary), s.FontSize(12))
-			}
-		}
-	})
-	a.renderFlowDelivery(p, f, state)
-	if f.CheckCommand != "" {
+	if !panel.inline {
+		a.renderFlowDelivery(p, f, state)
+	}
+	if f.CheckCommand != "" && state != "revise" {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			flowLabel(p, a.t("flow.verify"))
 			ui.Text(f.CheckCommand).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.TextSecondary), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
@@ -123,86 +94,122 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow) {
 			}
 		})
 	}
-	if state == "accept" || state == "revise" || state == "ciFail" {
+	fix := func() {
+		if !repairable(f, f.RepairOwner) {
+			a.toast(a.t("flow.owner"))
+			return
+		}
+		f.Feedback = strings.TrimSpace(panel.feedback.Peek())
+		if (state == "ciFail" || f.Phase == "verify") && f.Feedback == "" {
+			a.toast(a.t("flow.feedback"))
+			return
+		}
+		head := ""
+		if state == "revise" && panel.autoFix.Peek() && f.Phase != "verify" {
+			head = f.Reviewed
+		}
+		panel.autoFix.Set(false)
+		panel.request.Set(false)
+		a.startFlowTurn(f, "fix", head)
+	}
+	assign := func() {
+		label := a.tf("flow.assignFix", map[string]any{"name": a.flowOwnerName(f)})
+		components.PrimaryButton(p, label, nil).Key("repair-now").OnClick(fix)
+	}
+	if (state == "accept" && panel.request.Get()) || state == "revise" || state == "ciFail" {
 		var opts []flowOption
 		for _, i := range workerIndexes(f) {
-			opts = append(opts, flowOption{workerID(f, i), stepTitle(a, f, i)})
+			if stepAt(f, i).Skipped {
+				continue
+			}
+			opts = append(opts, flowOption{workerID(f, i), providerDisplayName(Provider(stepRole(f, i).Provider)) + " · " + stepTitle(a, f, i)})
 		}
 		id := f.RepairOwner
-		if ownerIndex(f, id) < 0 {
+		if !repairable(f, id) {
 			id = a.t("flow.owner")
 		}
-		flowPicker(p, "repair-owner", id, opts, func(v string) {
-			if f.RepairOwner != v {
-				f.Steps[flowFix] = config.FlowStep{}
-				f.RepairOwner = v
-				a.flowChanged()
+		autoAvailable := state == "revise" && f.Phase != "verify" && repairable(f, f.RepairOwner) && f.Reviewed != ""
+		controls := ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Wrap(true), s.Align(s.Center))
+		if autoAvailable {
+			controls.Style(s.Justify(s.End))
+		}
+		controls.Children(func() {
+			flowPicker(p, "repair-owner", id, opts, func(v string) {
+				if f.RepairOwner != v {
+					panel.autoFix.Set(false)
+					rememberFlowThread(f, f.Steps[flowFix].ThreadID)
+					f.Steps[flowFix] = config.FlowStep{}
+					f.RepairOwner = v
+					a.flowTransition(f)
+				}
+			})
+			if autoAvailable {
+				ui.Row().Style(s.Grow(1), s.MinWidth(210), s.Align(s.Center), s.Gap(10)).Children(func() {
+					label := a.t("flow.autoFix")
+					components.Switch(p, "auto-fix", panel.autoFix, label)
+					ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(p.TextSecondary))
+				})
+				assign()
 			}
 		})
-		flowTextArea(p, "flow-feedback", a.flow.feedback, a.t("flow.feedback"))
+		if autoAvailable {
+			return
+		}
+		if state != "revise" || f.Phase == "verify" || !repairable(f, f.RepairOwner) {
+			components.TextField(p, "flow-feedback", panel.feedback, a.t("flow.feedback"))
+		}
+
 	}
-	if state == "confirm" || state == "draft" || state == "pending" {
-		a.renderRunOptions(p, f)
+	if state == "accept" || state == "merged" || state == "done" {
+		a.renderFlowAcceptance(p, f, panel)
 	}
-	if state == "confirm" || state == "quota" || state == "failed" || state == "paused" {
-		components.Inset(p).Style(s.Padding(12), s.Gap(7)).Children(func() { a.renderRolePickers(p, &f.Roles, f) })
+	if flowRunning(f) {
+		a.renderFlowActivity(p, f, panel)
 	}
 	switch state {
 	case "integrate", "checkpoint", "merge", "conflict", "ciNone":
 		ui.Text(a.t("flow.hint."+state)).Style(s.FontSize(13), s.Width(s.Fill), s.TextColor(p.TextSecondary))
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		action := func(key string, fn func()) {
 			components.SecondaryButton(p, a.t("flow."+key), nil).Key("action-" + key).OnClick(fn)
 		}
-		fix := func() {
-			if ownerIndex(f, f.RepairOwner) < 0 {
-				a.toast(a.t("flow.owner"))
-				return
-			}
-			f.Feedback = strings.TrimSpace(a.flow.feedback.Peek())
-			if (state == "ciFail" || f.Phase == "verify") && f.Feedback == "" {
-				a.toast(a.t("flow.feedback"))
-				return
-			}
-			a.startFlow(f, "fix")
-		}
 		start := func() { a.startFlow(f, "build") }
+		edit := func() {
+			if panel.inline {
+				if a.canEditPlan(f) {
+					a.preparePlan(f)
+					panel.editing.Set(true)
+				}
+				return
+			}
+			a.editPlan(f)
+		}
 		switch state {
 		case "archived", "cancelled":
 			action("restore", func() {
 				if f.Archived {
 					f.Archived = false
 				} else {
-					f.State = "pending"
-					f.Phase = ""
-					f.Error = ""
-					f.Steps = [6]config.FlowStep{}
-					f.PRHead = ""
-					f.PRRepo = ""
-					f.PRNumber = 0
-					f.Tasks = nil
-					f.Repairs = 0
-					f.RepairOwner = ""
-					f.CheckedSHA = ""
-					f.BaseSHA = ""
-					f.Reviewed = ""
+					restoreCancelled(f)
 				}
 				a.flow.filter = ""
-				a.flowChanged()
+				a.flowTransition(f)
 			})
 			return
 		case "done", "merged":
 			action("reuse", func() { a.editFlow(f, nil) })
-			action("archive", func() { f.Archived = true; a.flowChanged() })
+			action("archive", func() { f.Archived = true; panel.view.Set(1); a.flowTransition(f) })
 			return
 		case "draft", "pending":
-			action("editPlan", func() { a.editPlan(f) })
+			action("editPlan", edit)
 			action("edit", func() { a.editFlow(f, nil) })
-			action("planFirst", func() { a.startFlow(f, "plan") })
+			if len(f.Tasks) == 0 {
+				action("planFirst", func() { a.startFlow(f, "plan") })
+			}
 			action("launch", start)
 		case "confirm":
-			action("editPlan", func() { a.editPlan(f) })
+			action("editPlan", edit)
 			action("approve", start)
 		case "integrate", "checkpoint":
 			label := a.t("flow.commitTest")
@@ -220,7 +227,7 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow) {
 			if state == "ciPass" {
 				a.flowConfirm(p, "merge-pr-"+f.ID, a.t("flow.mergePR"), func() { a.deliverFlow(f, "mergePR") })
 			}
-			action("finish", func() { f.State = "done"; a.flowChanged() })
+			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			return
 		case "merge":
 			a.flowConfirm(p, "retest-"+f.ID, a.t("flow.retest"), func() {
@@ -233,14 +240,10 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow) {
 				f.Steps[flowReview].Done = false
 				a.verifyFlow(f)
 			})
-			action("finish", func() { f.State = "done"; a.flowChanged() })
+			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			a.flowConfirm(p, "merge-"+f.ID, a.t("flow.localMerge")+" · "+f.Base, func() { a.mergeFlow(f) })
 		case "checking":
-			action("pause", func() {
-				if stop := a.flow.checks[f]; stop != nil {
-					stop()
-				}
-			})
+			flowLabel(p, a.t("flow.checking"))
 			return
 		case "verify":
 			a.flowConfirm(p, "check-"+f.ID, a.t("flow.verify"), func() { a.verifyFlow(f) })
@@ -248,35 +251,117 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow) {
 			if f.Phase == "verify" {
 				a.flowConfirm(p, "check-"+f.ID, a.t("flow.verify"), func() { f.State = "verify"; a.verifyFlow(f) })
 			}
-			action("requestFix", fix)
-			if state == "accept" {
-				action("signoff", func() { f.State = "merge"; a.flowChanged() })
+			if state == "accept" && !panel.request.Get() {
+				action("requestFix", func() { panel.request.Set(true) })
+			} else if repairable(f, f.RepairOwner) {
+				ui.Box().Style(s.Grow(1))
+				assign()
+			} else {
+				action("requestFix", fix)
+			}
+			if state == "accept" && panel.request.Get() {
+				components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key("cancel-request").OnClick(func() { panel.request.Set(false) })
+			} else if state == "accept" {
+				ui.Box().Style(s.Grow(1))
+				action("signoff", func() { f.State = "merge"; a.flowTransition(f) })
+				a.flowConfirm(p, "accept-merge-"+f.ID, a.t("flow.acceptMerge")+" · "+f.Base, func() {
+					if f.State != "accept" || a.flowBusy(f) || f.Reviewed == "" {
+						return
+					}
+					f.State = "merge"
+					a.mergeFlow(f)
+				})
 			}
 		case "quota", "failed", "paused", "conflict", "blocked":
+			if state == "paused" && f.PausedFinding {
+				action("resumeTask", func() { f.State = "revise"; f.PausedFinding = false; a.flowTransition(f) })
+				return
+			}
 			if !a.flowBusy(f) {
+				if pausedPlan(f) {
+					action("editPlan", edit)
+				}
 				action("retry", func() { a.startFlow(f, f.Phase) })
 			}
 		}
-		if f.State == "queued" || f.State == "merging" {
-			return
+		if flowRunning(f) || state == "build" || state == "queued" || state == "merging" {
+			if !flowRunning(f) {
+				flowLabel(p, a.t("flow."+state))
+			}
+			if state == "build" {
+				for _, i := range readyWorkers(f) {
+					if stepAt(f, i).Hold != "" {
+						a.renderWorkerActions(p, f, i, stepSlug(f, i)+"-hold")
+					}
+				}
+			}
 		}
-		if flowRunning(f) {
-			action("pause", func() { a.pauseFlow(f, "paused") })
+		if !panel.inline && panel.view.Get() == 0 && panel.open.Get() {
+			i := panel.member.Get()
+			if i >= 0 && i < firstTask+len(f.Tasks) && editableWorker(f, i) && stepAt(f, i).Hold == "" {
+				a.renderWorkerActions(p, f, i, stepSlug(f, i)+"-active")
+			}
 		}
-		ui.Box().Style(s.Grow(1))
-		a.flowConfirm(p, "cancel-"+f.ID, a.t("flow.cancelRun"), func() { a.pauseFlow(f, "cancelled") })
 	})
+}
+
+func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowConsole) {
+	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(240), s.Padding(12), s.Gap(8)).Children(func() {
+		order := append([]int{flowPlan}, workerIndexes(f)...)
+		for _, i := range append(order, flowTest, flowReview, flowFix) {
+			k := stepSlug(f, i)
+			if i < firstTask {
+				k = flowSteps[i]
+			}
+			step := stepAt(f, i)
+			if i == flowFix && step.ThreadID == "" {
+				continue
+			}
+			role := stepRole(f, i)
+			th := a.threadByID(step.ThreadID)
+			ui.Row().Key("step-"+k).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+				renderProviderIcon(Provider(role.Provider), 16, p)
+				title := taskLabel(a, f, i)
+				ui.ButtonBase().Key("inspect-"+k).Label(title).Tooltip(stepTitle(a, f, i)).Style(s.MinWidth(0), s.MaxWidth(270), s.Cursor(s.CursorPointer)).OnClick(func() { panel.inspect(i) }).Children(func() {
+					ui.Text(title).Style(s.FontSize(13), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
+				})
+				if i >= firstTask && len(f.Tasks[i-firstTask].DependsOn) > 0 {
+					ui.Text("← "+strings.Join(f.Tasks[i-firstTask].DependsOn, ", ")).Style(s.TextColor(p.TextMuted), s.FontSize(11), s.SingleLine(true), s.MinWidth(0))
+				}
+				name := role.Name
+				if name == "" {
+					name = modelLabelFor(Provider(role.Provider))
+				}
+				ui.Text(name).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+				state := nodeState(f, i)
+				color := flowStateColor(p, state)
+				components.Badge(color.Alpha(.12), color, a.t("flow."+state))
+				if editableWorker(f, i) {
+					a.renderWorkerActions(p, f, i, k)
+				}
+				if th != nil {
+					if !editableWorker(f, i) {
+						ui.Text(th.Branch).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.Font(p.EffectiveMonoFont()), s.SingleLine(true), s.MinWidth(0))
+					}
+					if f.Archived && th.isWorktree() && (i == flowPlan || i == flowFront || i == flowBack || i >= firstTask) {
+						components.SecondaryButton(p, a.t("flow.cleanup"), nil).Key("cleanup-" + k).OnClick(func() { a.openFlowThread(th.ID); a.requestDeleteWorktree(th); a.Sync() })
+					}
+					components.SecondaryButton(p, a.t("flow.session"), icons.chevronR).Key("flow-chat-" + k).OnClick(func() { a.openFlowThread(th.ID) })
+				} else if step.ThreadID != "" {
+					ui.Text(a.t("flow.missing")).Style(s.TextColor(p.Warning), s.FontSize(11))
+				}
+			})
+			if step.Problem != "" {
+				ui.Text(truncateRunes(step.Problem, 200)).Key("problem-"+k).Style(s.FontSize(12), s.Width(s.Fill), s.TextColor(p.Danger))
+			}
+
+		}
+	})
+
 }
 
 func (a *App) renderWorkerActions(p components.Palette, f *config.Flow, i int, key string) {
 	step := stepAt(f, i)
-	if step.Skipped {
-		components.Badge(p.SurfaceMuted, p.TextMuted, a.t("flow.skipped"))
-	} else if step.Hold != "" {
-		components.Badge(p.SurfaceMuted, p.TextSecondary, a.t("flow."+step.Hold))
-	} else if !step.Running && !step.Done {
-		flowLabel(p, a.t("flow.queued"))
-	}
 	if step.Running || (!workerFinished(step) && step.Hold == "") {
 		components.SecondaryButton(p, a.t("flow.pause"), nil).Key("pause-" + key).OnClick(func() { a.pauseWorker(f, i) })
 	} else {
@@ -287,7 +372,7 @@ func (a *App) renderWorkerActions(p components.Palette, f *config.Flow, i int, k
 		components.SecondaryButton(p, a.t("flow."+label), nil).Key("resume-" + key).OnClick(func() { a.resumeWorker(f, i) })
 	}
 	if step.Hold != "" && flowRunning(f) {
-		a.pickFlowRole(p, "reassign-"+key, roleSlot(f, i), func() { step.Backup = ""; a.savePreferences() })
+		a.pickWorkerRole(p, "reassign-"+key, roleSlot(f, i), f, func() { step.Backup = ""; a.savePreferences() })
 	}
 	if canSkipWorker(f, i) {
 		a.flowConfirm(p, "skip-"+key, a.t("flow.skipTask"), func() { a.skipWorker(f, i) })

@@ -10,7 +10,23 @@ type AgentRole struct {
 	Prompt   string `json:"prompt,omitempty"`
 }
 
+// ChatTeam is the original assignment snapshot. A nil team means a single-agent
+// session, including chats saved before team selection was available.
+type ChatTeam struct {
+	Tester  *AgentRole   `json:"tester,omitempty"`
+	RepoID  string       `json:"repo_id"`
+	Base    string       `json:"base"`
+	Roles   [4]AgentRole `json:"roles"`
+	Workers []TeamWorker `json:"workers,omitempty"`
+}
+
+type TeamWorker struct {
+	ID   string    `json:"id"`
+	Role AgentRole `json:"role"`
+}
+
 type FlowStep struct {
+	ReportID string `json:"report_id,omitempty"`
 	Hold     string `json:"hold,omitempty"`
 	Problem  string `json:"problem,omitempty"`
 	Skipped  bool   `json:"skipped,omitempty"`
@@ -30,29 +46,47 @@ type FlowTask struct {
 	Integrated bool      `json:"integrated,omitempty"`
 }
 
+type FlowEvent struct {
+	At       int64  `json:"at"`
+	State    string `json:"state"`
+	Step     string `json:"step,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
 type Flow struct {
-	Parallel     int          `json:"parallel,omitempty"`
-	Fallback     string       `json:"fallback,omitempty"`
-	PRHead       string       `json:"pr_head,omitempty"`
-	PRNumber     int          `json:"pr_number,omitempty"`
-	PRRepo       string       `json:"pr_repo,omitempty"`
-	CheckCommand string       `json:"check_command,omitempty"`
-	CheckedSHA   string       `json:"checked_sha,omitempty"`
-	Tasks        []FlowTask   `json:"tasks,omitempty"`
-	RepairOwner  string       `json:"repair_owner,omitempty"`
-	Repairs      int          `json:"repairs,omitempty"`
-	ID           string       `json:"id"`
-	RepoID       string       `json:"repo_id"`
-	Base         string       `json:"base"`
-	Goal         string       `json:"goal"`
-	Source       string       `json:"source,omitempty"`
-	Roles        [4]AgentRole `json:"roles"`
-	Steps        [6]FlowStep  `json:"steps"`
-	State        string       `json:"state"`
-	Phase        string       `json:"phase,omitempty"`
-	Error        string       `json:"error,omitempty"`
-	Feedback     string       `json:"feedback,omitempty"`
-	BaseSHA      string       `json:"base_sha,omitempty"`
-	Reviewed     string       `json:"reviewed,omitempty"`
-	Archived     bool         `json:"archived,omitempty"`
+	ReviewedFiles *int         `json:"reviewed_files,omitempty"`
+	Tester        *AgentRole   `json:"tester,omitempty"`
+	PreviousRound string       `json:"previous_round,omitempty"`
+	ContinueSHA   string       `json:"continue_sha,omitempty"`
+	Workers       []TeamWorker `json:"workers,omitempty"`
+	SourceMessage string       `json:"source_message,omitempty"`
+	TokenBudget   int          `json:"token_budget,omitempty"`
+	PastThreads   []string     `json:"past_threads,omitempty"`
+	History       []FlowEvent  `json:"history,omitempty"`
+	PausedFinding bool         `json:"paused_finding,omitempty"`
+	CancelledFrom string       `json:"cancelled_from,omitempty"`
+	Parallel      int          `json:"parallel,omitempty"`
+	Fallback      string       `json:"fallback,omitempty"`
+	PRHead        string       `json:"pr_head,omitempty"`
+	PRNumber      int          `json:"pr_number,omitempty"`
+	PRRepo        string       `json:"pr_repo,omitempty"`
+	CheckCommand  string       `json:"check_command,omitempty"`
+	CheckedSHA    string       `json:"checked_sha,omitempty"`
+	Tasks         []FlowTask   `json:"tasks,omitempty"`
+	RepairOwner   string       `json:"repair_owner,omitempty"`
+	Repairs       int          `json:"repairs,omitempty"`
+	ID            string       `json:"id"`
+	RepoID        string       `json:"repo_id"`
+	Base          string       `json:"base"`
+	Goal          string       `json:"goal"`
+	Source        string       `json:"source,omitempty"`
+	Roles         [4]AgentRole `json:"roles"`
+	Steps         [6]FlowStep  `json:"steps"`
+	State         string       `json:"state"`
+	Phase         string       `json:"phase,omitempty"`
+	Error         string       `json:"error,omitempty"`
+	Feedback      string       `json:"feedback,omitempty"`
+	BaseSHA       string       `json:"base_sha,omitempty"`
+	Reviewed      string       `json:"reviewed,omitempty"`
+	Archived      bool         `json:"archived,omitempty"`
 }

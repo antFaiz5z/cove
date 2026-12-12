@@ -1,0 +1,364 @@
+package coveui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"cove/internal/components"
+	"cove/internal/config"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type flowConsole struct {
+	scope                            string
+	editing                          *ui.Signal[bool]
+	view, member, tab                *ui.Signal[int]
+	open, activity, autoFix, request *ui.Signal[bool]
+	feedback                         *ui.Signal[string]
+	inspect                          func(int)
+	inline                           bool
+	drafts                           map[int]*ui.Signal[string]
+}
+
+func newFlowConsole(f *config.Flow, i int) *flowConsole {
+	c := &flowConsole{
+		scope: "detail-" + f.ID,
+		view:  ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
+		activity: ui.NewSignal(false), autoFix: ui.NewSignal(false), request: ui.NewSignal(false),
+		feedback: ui.NewSignal(f.Feedback), drafts: make(map[int]*ui.Signal[string]),
+	}
+	c.inspect = func(index int) { c.member.Set(index); c.open.Set(true); c.tab.Set(0) }
+	return c
+}
+
+func (a *App) renderFlowConsole(p components.Palette, f *config.Flow) {
+	if f == nil {
+		return
+	}
+	panel := newFlowConsole(f, a.flow.initialMember)
+	if f.Archived {
+		panel.view.Set(1)
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			ui.ScrollView().Key("flow-main-"+f.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(16, 22), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(820), s.Gap(11)).Children(func() {
+					ui.Dynamic(func() {
+						a.sig.flowRev.Get()
+						ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderFlowDetail(p, f, panel) })
+					})
+				})
+			})
+			ui.Dynamic(func() {
+				a.sig.flowRev.Get()
+				th := a.threadByID(f.Steps[flowPlan].ThreadID)
+				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 16), s.Gap(8), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+					a.renderMemberPicker(p, f, panel)
+					if th != nil && canMessageStep(f, flowPlan) {
+						a.renderFlowComposer(p, f, panel, flowPlan, th, true)
+					} else {
+						ui.Box().Style(s.Grow(1))
+					}
+					if !panel.open.Get() {
+						components.SecondaryButton(p, a.t("flow.showMember"), icons.split).OnClick(func() { panel.open.Set(true) })
+					}
+				})
+			})
+		})
+		ui.Show(panel.open.Get, func() {
+			ui.Column().Key("flow-inspector").Style(s.Width(s.Percent(32)), s.MinWidth(290), s.MaxWidth(440), s.Height(s.Fill), s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.BorderSubtle), s.Background(p.Stage), s.Padding(16), s.Gap(12)).Children(func() {
+				ui.Dynamic(func() { a.sig.flowRev.Get(); a.renderFlowConversation(p, f, panel) })
+			})
+		})
+	})
+}
+
+func (a *App) renderMemberPicker(p components.Palette, f *config.Flow, c *flowConsole) {
+	opts := []flowOption{}
+	for _, j := range flowOrder(f) {
+		name := stepTitle(a, f, j)
+		if j == flowPlan {
+			name = a.t("flow.lead")
+		}
+		opts = append(opts, flowOption{fmt.Sprint(j), "@ " + name})
+	}
+	flowPicker(p, "target", "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
+}
+
+func flowOrder(f *config.Flow) []int {
+	indexes := append([]int{flowPlan}, workerIndexes(f)...)
+	indexes = append(indexes, flowTest, flowReview)
+	if f.Steps[flowFix].ThreadID != "" || f.Phase == "fix" {
+		indexes = append(indexes, flowFix)
+	}
+	return indexes
+}
+
+// Layout uses dependency levels, not execution progress. Completed jobs must
+// remain visible as predecessors while the next batch runs.
+func flowLevels(f *config.Flow) [][]int {
+	levels := [][]int{{flowPlan}}
+	probe := config.Flow{Tasks: slices.Clone(f.Tasks)}
+	for i := range probe.Tasks {
+		probe.Tasks[i].Integrated = false
+	}
+	if len(probe.Tasks) == 0 {
+		levels = append(levels, workerIndexes(f))
+	} else {
+		for n := 0; n < len(probe.Tasks); {
+			ready := readyWorkers(&probe)
+			if len(ready) == 0 {
+				break
+			}
+			levels = append(levels, ready)
+			for _, i := range ready {
+				probe.Tasks[i-firstTask].Integrated = true
+			}
+			n += len(ready)
+		}
+	}
+	levels = append(levels, []int{flowReview})
+	return levels
+}
+
+func flowStepState(f *config.Flow, i int) string {
+	st := stepAt(f, i)
+	switch {
+	case st.Skipped:
+		return "skipped"
+	case st.Running:
+		if i >= firstTask || i == flowFront || i == flowBack {
+			return "build"
+		}
+		return flowSteps[i]
+	case st.Hold != "":
+		return st.Hold
+	case st.Done:
+		return "done"
+	case editableWorker(f, i):
+		return "queued"
+	default:
+		return "ready"
+	}
+}
+
+func canMessageStep(f *config.Flow, i int) bool {
+	if f.Archived || stepAt(f, i).Skipped {
+		return false
+	}
+	// Never start a manual turn in a checkout while Git or a verification
+	// command owns it, or while the reviewed result awaits delivery.
+	switch f.State {
+	case "build", "plan", "split", "test", "review", "fix", "paused", "failed", "quota", "confirm", "integrate", "checkpoint", "revise":
+		return true
+	}
+	return false
+}
+
+func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel *flowConsole) {
+	i := panel.member.Get()
+	if i >= firstTask+len(f.Tasks) {
+		return
+	}
+	step := stepAt(f, i)
+	role := stepRole(f, i)
+	th := a.threadByID(step.ThreadID)
+	title := stepTitle(a, f, i)
+	if i == flowPlan {
+		title = a.t("flow.lead")
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		flowLabel(p, a.t("flow.conversation"))
+		ui.Box().Style(s.Grow(1))
+		order := flowOrder(f)
+		pos := slices.Index(order, i)
+		for _, dir := range []int{-1, 1} {
+			label, icon := a.t("flow.prevMember"), icons.chevronL
+			if dir > 0 {
+				label, icon = a.t("flow.nextMember"), icons.chevronR
+			}
+			components.IconButton(p, label, icon, false).Key(fmt.Sprint("step-", dir)).Tooltip(label).OnClick(func() { panel.inspect(order[(pos+dir+len(order))%len(order)]) })
+		}
+		components.IconButton(p, a.t("flow.closeMember"), icons.closeX, false).Key("close-member").Tooltip(a.t("flow.closeMember")).OnClick(func() { panel.open.Set(false) })
+	})
+	components.Divider(p)
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		renderProviderIcon(Provider(role.Provider), 18, p)
+		ui.Text(title).Tooltip(title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium))
+		state := nodeState(f, i)
+		color := flowStateColor(p, state)
+		components.Badge(color.Alpha(.12), color, a.t("flow."+state))
+	})
+	agentCaption(p, joinNotificationParts(modelLabelFor(Provider(role.Provider)), role.Model))
+	if th != nil {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(p.TextMuted))
+			ui.Text(th.Branch).Tooltip(th.Branch).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.TextMuted), s.FontSize(12))
+			components.GhostButton(p, a.t("flow.session"), icons.arrowRight, p.TextSecondary, false).OnClick(func() { a.openFlowThread(th.ID) })
+		})
+	}
+	components.Segmented(p, panel.tab, false, a.t("flow.chatTab"), a.t("flow.memberChanges"))
+	ui.ScrollView().Key("conversation-"+stepSlug(f, i)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
+		ui.Dynamic(func() {
+			if th == nil {
+				ui.Text(a.t("flow.beforeStart")).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
+				return
+			}
+			trackRev(&th.outputRev)
+			trackRev(&th.turnRev)
+			a.sig.chatRev.Get()
+			if panel.tab.Get() == 1 {
+				if (i == flowReview || i == flowTest) && f.Reviewed != "" {
+					a.renderFlowDiff(p, f)
+				} else {
+					a.renderMemberFiles(p, th)
+				}
+				return
+			}
+			if role.Prompt != "" {
+				ui.Text(truncateRunes(role.Prompt, 300)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
+			}
+			for n := len(th.Messages) - 1; n >= 0; n-- {
+				msg := th.Messages[n]
+				if msg.Tools != nil {
+					for j, tool := range msg.Tools.Items {
+						label := tool.Label
+						if label == "" {
+							label = tool.Target
+						}
+						if label == "" {
+							continue
+						}
+						ui.Row().Key(fmt.Sprintf("tool-%s-%d", msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+							color := p.Success
+							if tool.Running {
+								color = p.Link
+							} else if tool.Failed {
+								color = p.Danger
+							}
+							ui.Icon(flowDot).Style(s.FontSize(11), s.TextColor(color))
+							ui.Text(label).Tooltip(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
+						})
+					}
+				}
+				text := msg.Text
+				if !msg.IsUser && step.ReportID != "" && step.ReportID == msg.ID {
+					text = a.flowReport(f, i)
+				}
+				if text == "" {
+					continue
+				}
+				ui.Column().Key("message-"+msg.ID).Style(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Radius(12), s.Background(p.Surface)).Children(func() {
+					if !msg.IsUser {
+						agentCaption(p, joinNotificationParts(providerDisplayName(th.Provider), msg.WorkDuration, a.formatUsageSummary(msg.Usage)))
+					}
+					ui.Text(truncateRunes(text, 1500)).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.Text))
+				})
+			}
+		})
+	})
+	if th == nil || !canMessageStep(f, i) || i == flowPlan || panel.tab.Get() == 1 {
+		return
+	}
+	a.renderFlowComposer(p, f, panel, i, th, false)
+}
+
+func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *flowConsole, i int, th *Thread, lead bool) {
+	step := stepAt(f, i)
+	if panel.drafts[i] == nil {
+		panel.drafts[i] = ui.NewSignal("")
+	}
+	draft := panel.drafts[i]
+	send := func() {
+		text := strings.TrimSpace(draft.Peek())
+		if text == "" || a.threadByID(step.ThreadID) != th {
+			return
+		}
+		target, to := i, th
+		if lead && strings.HasPrefix(text, "@") {
+			id := strings.TrimPrefix(strings.Fields(text)[0], "@")
+			target = mentionTarget(f, id)
+			if target < 0 {
+				a.toast(a.t("flow.mentionHint"))
+				return
+			}
+			text = strings.TrimSpace(strings.TrimPrefix(text, "@"+id))
+			panel.inspect(target)
+			to = a.threadByID(stepAt(f, target).ThreadID)
+			if text == "" || to == nil {
+				return
+			}
+		}
+		if !canMessageStep(f, target) || a.isRemovingWorktree(to) || !a.checkAgentCLI(to.Provider) {
+			return
+		}
+		if !a.EnabledAgents[to.Provider] {
+			a.toast(a.t("flow.disabledAgent"))
+			return
+		}
+		if to.actionState() != "" {
+			a.openFlowThread(to.ID)
+			return
+		}
+		a.sendOrQueuePrompt(nil, to, text, nil, nil)
+		draft.Set("")
+		a.Sync()
+	}
+	if lead {
+		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			components.TextField(p, "lead-note-"+f.ID, draft, a.t("flow.leadMessage")).OnSubmit(send)
+		})
+	} else {
+		flowTextArea(p, "note-"+stepSlug(f, i), draft, a.t("flow.message"))
+	}
+	if lead {
+		components.IconButton(p, a.t("flow.sendLead"), icons.send, false).Key("send-lead").Tooltip(a.t("chat.send")).OnClick(send)
+	} else {
+		components.PrimaryButton(p, a.t("chat.send"), icons.send).Key("send-note").OnClick(send)
+	}
+}
+
+func (a *App) renderMemberFiles(p components.Palette, th *Thread) {
+	files := th.Files
+	if len(files) == 0 {
+		for j := len(th.Messages) - 1; j >= 0; j-- {
+			if diff := th.Messages[j].InlineDiff; diff != nil && len(diff.Files) > 0 {
+				files = diff.Files
+				break
+			}
+		}
+	}
+	if len(files) == 0 {
+		agentCaption(p, a.t("diff.emptyTitle"))
+		return
+	}
+	renderFlowFiles(p, files)
+}
+
+// Explicit task IDs take precedence. An ambiguous provider name must never
+// silently send a private instruction to the first matching session.
+func mentionTarget(f *config.Flow, id string) int {
+	if id == "" {
+		return -1
+	}
+	if index := ownerIndex(f, id); index >= 0 {
+		return index
+	}
+	match := -1
+	for _, i := range flowOrder(f) {
+		role := stepRole(f, i)
+		if i < firstTask && flowSteps[i] == id {
+			return i
+		}
+		if strings.EqualFold(id, role.Name) || strings.EqualFold(id, role.Provider) {
+			if match >= 0 {
+				return -1
+			}
+			match = i
+		}
+	}
+	return match
+}

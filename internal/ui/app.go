@@ -645,6 +645,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				BaseBranch:   st.BaseBranch,
 				WorktreePath: st.WorktreePath,
 				Workspace:    wsMode,
+				Team:         st.Team,
 				Provider:     prov,
 				ModelID:      st.ModelID,
 				Effort:       st.Effort,
@@ -996,6 +997,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			BaseBranch:   th.BaseBranch,
 			WorktreePath: th.WorktreePath,
 			Workspace:    string(th.workspaceMode()),
+			Team:         th.Team,
 			Provider:     string(th.Provider),
 			ModelID:      th.ModelID,
 			Effort:       th.Effort,
@@ -1053,6 +1055,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
 		AgentRoles:        slices.Clone(a.flow.roles),
+		FlowWorkers:       a.flow.workerCap,
 		Flows:             a.savedFlows(),
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
@@ -2203,7 +2206,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 		a.Sync()
 		return
 	}
-	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
+	if t == nil || t.Team != nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	a.setThreadUnread(t, false)
@@ -2486,7 +2489,8 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 
 func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
 	c := a.uiCtx
-	if t == nil {
+	// Team hosts store the transcript only. Only scheduler-owned threads can run a CLI.
+	if t == nil || t.Team != nil {
 		return
 	}
 	if a.isRemovingWorktree(t) {

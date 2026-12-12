@@ -1880,6 +1880,134 @@ func TestPerAgentPermissionPickerPopover(t *testing.T) {
 	}
 }
 
+func TestWorkspaceTitleBar(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(locale == "zh-Hans", locale)
+			t.Cleanup(app.Close)
+			bar := ui.TitleBar{Height: 40, Left: 78}
+			tester.SetTitleBar(bar)
+			checkStrip := func(state string) {
+				t.Helper()
+				img := tester.Image()
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "chrome-"+locale+"-"+state+".png"), img.SubImage(image.Rect(0, 0, 530, 310)))
+				}
+				// The native controls overlay this strip, including the edge of the rail.
+				for x := 1; x < int(bar.Left); x++ {
+					if img.At(x, 20) != img.At(0, 20) {
+						t.Errorf("%s: title bar interrupted at x=%d", state, x)
+						break
+					}
+				}
+			}
+			checkStrip("expanded")
+			label := app.t("tab.toggleSidebarLabel")
+			back, b := tester.Find(app.t("sidebar.navBack"))
+			forward, f := tester.Find(app.t("sidebar.navForward"))
+			toggle, ok := tester.Find(label)
+			if !b || !f || !ok || back.X < bar.Left || back.X > bar.Left+12 || forward.X < back.X+back.W || toggle.X < forward.X+forward.W {
+				t.Errorf("expected history next to window controls, then sidebar toggle: back=%v forward=%v toggle=%v", back, forward, toggle)
+			}
+			if err := tester.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(400 * time.Millisecond)
+			checkStrip("collapsed")
+			if show, ok := tester.Find(label); !app.SidebarHidden || !ok || show.X < bar.Left || show.X > bar.Left+12 {
+				t.Errorf("expected collapsed sidebar toggle next to window controls, got %v", show)
+			}
+			if err := tester.Click(label); err != nil || app.SidebarHidden {
+				t.Fatalf("reopen sidebar: %v", err)
+			}
+		})
+	}
+}
+
+func TestDesktopTitleBarInsets(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		left, right float32
+	}{
+		{"windows", 0, 138},
+		{"linux-right", 0, 112},
+		{"linux-left", 126, 0},
+		{"linux-both", 126, 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(true, "en")
+			t.Cleanup(app.Close)
+			tester.SetTitleBar(ui.TitleBar{Height: 40, Bottom: 40, Left: tc.left, Right: tc.right})
+			width := float32(1320)
+			resize := func(w float32) {
+				width = w
+				tester.Resize(w, 840)
+				// Element.Size publishes the new panel width after the resize frame.
+				tester.Frame()
+			}
+			check := func(key string) {
+				t.Helper()
+				r, ok := tester.Find(app.t(key))
+				if !ok || r.X+r.W > width || r.Y < 40 && (r.X < tc.left || r.X+r.W > width-tc.right) {
+					t.Errorf("%s: %s overlaps window controls or missing: %v", app.flow.page, key, r)
+				}
+			}
+			capture := func(state string) {
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "chrome-"+tc.name+"-"+state+".png"), tester.Image().SubImage(image.Rect(0, 0, int(width), 130)))
+				}
+			}
+			app.ShowDiff = true
+			app.Sync()
+			tester.Advance(400 * time.Millisecond)
+			check("diff.closePanel")
+			capture("diff")
+			resize(880)
+			check("diff.closePanel")
+			capture("diff-small")
+			resize(1320)
+			app.ShowDiff = false
+			app.Sync()
+			tester.Frame()
+			check("sidebar.navBack")
+			check("tab.toggleThemeLabel")
+			capture("workspace")
+			if err := tester.Click(app.t("tab.splitChatLabel")); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			check("tab.splitChatLabel")
+			capture("split")
+			resize(880)
+			check("tab.splitChatLabel")
+			newTab := "Tab " + app.tabTitle(app.lang(), app.Panes[1].Tabs[0])
+			if err := tester.Click(newTab); err != nil {
+				t.Fatalf("split tab unreachable: %v", err)
+			}
+			if err := tester.Click(newTab); err != nil {
+				t.Fatalf("split tab shifted after focus: %v", err)
+			}
+			capture("split-small")
+			resize(1320)
+			for _, page := range []string{"center", "agents", "inbox"} {
+				app.goFlow(page)
+				tester.Frame()
+				capture(page)
+				if page == "center" {
+					check("flow.new")
+					continue
+				}
+				check("inbox.workspace")
+				if err := tester.Click(app.t("tab.toggleSidebarLabel")); err != nil {
+					t.Fatal(err)
+				}
+				check("tab.toggleSidebarLabel")
+				check("inbox.workspace")
+			}
+		})
+	}
+}
+
 func TestHiddenTitleBarLayout(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	tester.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})

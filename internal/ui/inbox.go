@@ -11,8 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Idle threads can have long histories. Only active or waiting sessions can
-// own a live approval or question.
+// Only check the full approval history for live requests. An optional
+// question can still be answered on the last message after the turn ends.
 func (th *Thread) inboxState() string {
 	if th.IsDemo {
 		return ""
@@ -23,6 +23,10 @@ func (th *Thread) inboxState() string {
 		if action := th.actionState(); action != "" {
 			return action
 		}
+	}
+	// This belongs to the inbox only. actionState also controls workflow gates.
+	if th.pendingAsyncQuestions() > 0 {
+		return "async"
 	}
 	if unread {
 		return "unread"
@@ -74,11 +78,9 @@ func (a *App) inboxItems() []inboxItem {
 		})
 	}
 	for _, th := range a.Threads {
-		if covered[th.ID] {
-			continue
-		}
 		state := th.inboxState()
-		if state == "" {
+		// A gate in another step does not cover a non-blocking question.
+		if state == "" || (covered[th.ID] && state != "async") {
 			continue
 		}
 		label := providerDisplayName(th.Provider)
@@ -152,11 +154,11 @@ func (a *App) renderInbox(p components.Palette) {
 		title := a.t("tab.toggleSidebarLabel")
 		components.IconButton(p, title, icons.panelLeft, false).Key("inbox-toggle").Tooltip(title).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
 	}
-	bar := s.Of(s.Height(52), s.NoShrink(true), s.Align(s.Center), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle))
+	sidebarHeader, contentHeader := flowPanelHeaders(p, collapsed)
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return !collapsed.Get() }, func() {
 			ui.Column().Key("inbox-sidebar").Style(s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage), s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
-				ui.Row().DragWindow().Style(bar, s.Padding(0, 12, 0, 54)).Children(func() {
+				ui.Row().DragWindow().Style(sidebarHeader).Children(func() {
 					ui.Text(a.t("flow.inbox")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					toggle()
 				})
@@ -164,11 +166,8 @@ func (a *App) renderInbox(p components.Palette) {
 			})
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-			ui.Row().DragWindow().Style(bar, s.Padding(0, 18)).Children(func() {
-				ui.Show(collapsed.Get, func() {
-					ui.Box().Style(s.Width(26))
-					toggle()
-				})
+			ui.Row().DragWindow().Style(contentHeader).Children(func() {
+				ui.Show(collapsed.Get, toggle)
 				ui.Icon(icons.inbox).Style(s.FontSize(16), s.TextColor(p.TextSecondary))
 				ui.Text(a.t("flow.inbox")).Style(s.FontSize(14), s.TextColor(p.Text), s.Grow(1), s.SingleLine(true))
 				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("inbox-workspace").OnClick(func() { a.goFlow("") })
@@ -295,6 +294,9 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 			a.showFlow(item.flow)
 		} else {
 			a.selectThread(item.thread.ID)
+			if item.state == "async" {
+				a.revealThreadQuestion(item.thread, "")
+			}
 		}
 	})
 	row.Children(func() {
@@ -307,9 +309,13 @@ func (a *App) renderInboxItem(p components.Palette, item inboxItem) {
 			ui.Text(item.title).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium))
 			ui.Text(item.subtitle).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(p.TextSecondary), s.FontSize(12))
 		})
-		if item.state == "unread" {
+		switch item.state {
+		case "async":
+			label := a.tf("chat.pendingQuestions", map[string]any{"count": item.thread.pendingAsyncQuestions()})
+			components.Badge(p.WarningBg, p.Warning, label)
+		case "unread":
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(p.Unread))
-		} else {
+		default:
 			color := flowStateColor(p, item.state)
 			components.Badge(color.Alpha(.11), color, a.t("flow."+item.state))
 		}

@@ -13,7 +13,7 @@ import (
 )
 
 func flowTextArea(p components.Palette, key string, value *ui.Signal[string], hint string) {
-	ui.TextAreaBase(value).Placeholder(hint).Lines(3, 8).Key(key).Style(s.Width(s.Fill), s.Padding(12), s.FontSize(13), s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl))
+	ui.TextAreaBase(value).Placeholder(hint).Lines(3, 8).Key(key).Label(hint).Style(s.Width(s.Fill), s.Padding(12), s.FontSize(13), s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl))
 }
 
 func flowLabel(p components.Palette, text string) {
@@ -25,58 +25,26 @@ func (a *App) defaultRole() config.AgentRole {
 	return config.AgentRole{Provider: string(opt.Provider), Model: a.DefaultModels[opt.Provider]}
 }
 
+type roleForm struct {
+	role                config.AgentRole
+	name, prompt, model *ui.Signal[string]
+}
+
+func newRoleForm(role config.AgentRole) roleForm {
+	return roleForm{role, ui.NewSignal(role.Name), ui.NewSignal(role.Prompt), ui.NewSignal(role.Model)}
+}
+
 func (a *App) editRole(role config.AgentRole) {
 	w := &a.flow
 	if role.Provider == "" {
-		role = a.defaultRole()
-		if role.Provider == "" {
-			role.Provider = string(availableModels[0].Provider)
-		}
+		role = a.presetRole()
 	}
 	w.inlineRole = w.page == "new"
 	if w.inlineRole {
 		w.draft.Goal = w.prompt.Peek()
 	}
-	w.role = role
-	w.name = ui.NewSignal(role.Name)
-	w.prompt = ui.NewSignal(role.Prompt)
-	w.model = ui.NewSignal(role.Model)
+	w.roleForm = newRoleForm(role)
 	a.goFlow("role")
-}
-
-func (a *App) renderFlowRoles(p components.Palette) {
-	ui.Text(a.t("flow.roleHint")).Style(s.TextColor(p.TextSecondary), s.FontSize(13), s.Width(s.Fill))
-	for _, role := range a.flow.roles {
-		components.Card(p).Key("role-"+role.ID).Style(s.Padding(16), s.Gap(9)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				renderProviderIcon(Provider(role.Provider), 18, p)
-				flowLabel(p, role.Name)
-				ui.Text(modelLabelFor(Provider(role.Provider))+"  "+role.Model).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Grow(1), s.SingleLine(true))
-				components.IconButton(p, a.t("approval.edit"), icons.edit, false).Key("edit-" + role.ID).OnClick(func() { a.editRole(role) })
-				a.flowConfirm(p, "delete-"+role.ID, a.t("approval.delete"), func() {
-					a.flow.roles = slices.DeleteFunc(a.flow.roles, func(r config.AgentRole) bool { return r.ID == role.ID })
-					a.flowChanged()
-				})
-			})
-			ui.Text(role.Prompt).Style(s.FontSize(13), s.TextColor(p.TextSecondary), s.Width(s.Fill))
-		})
-	}
-	for _, key := range []string{"lead", "front", "back", "review"} {
-		ui.Row().Key("preset-"+key).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			flowLabel(p, a.t("flow."+key))
-			ui.Box().Style(s.Grow(1))
-			components.SecondaryButton(p, a.t("flow.copyRole"), icons.copyIcon).Key("copy-" + key).OnClick(func() {
-				role := a.defaultRole()
-				role.Name = a.t("flow." + key)
-				instruction := key
-				if instruction == "lead" {
-					instruction = "plan"
-				}
-				role.Prompt = a.t("flow.instruction." + instruction)
-				a.editRole(role)
-			})
-		})
-	}
 }
 
 func (a *App) closeRoleEditor() {
@@ -86,7 +54,7 @@ func (a *App) closeRoleEditor() {
 		a.goFlow("new")
 		return
 	}
-	a.goFlow("roles")
+	a.goFlow("agents")
 }
 
 const roleAgentWidth = 304
@@ -114,8 +82,7 @@ func (a *App) renderRoleAgentOption(p components.Palette, opt modelOption, selec
 	})
 }
 
-func (a *App) renderRoleAgentPicker(p components.Palette) {
-	w := &a.flow
+func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh func()) {
 	current := Provider(w.role.Provider)
 	open := ui.NewSignal(false)
 	label := modelLabelFor(current)
@@ -137,7 +104,7 @@ func (a *App) renderRoleAgentPicker(p components.Palette) {
 		}
 		w.role.Provider = string(provider)
 		w.model.Set(a.DefaultModels[provider])
-		bumpSig(a.sig.flowRev)
+		refresh()
 	}
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		query := ui.NewSignal("")
@@ -165,7 +132,16 @@ func (a *App) renderRoleAgentPicker(p components.Palette) {
 }
 
 func (a *App) renderRoleEditor(p components.Palette) {
-	w := &a.flow
+	a.roleFields(p, &a.flow.roleForm, func() { bumpSig(a.sig.flowRev) }, a.closeRoleEditor, func(r config.AgentRole) {
+		if !a.flow.inlineRole {
+			a.flow.library.roleID = r.ID
+			a.flow.library.provider = Provider(r.Provider)
+		}
+		a.closeRoleEditor()
+	})
+}
+
+func (a *App) roleFields(p components.Palette, w *roleForm, refresh, cancel func(), saved func(config.AgentRole)) {
 	field := func(label string, content func(), width s.Attr) {
 		ui.Column().Style(width, s.MinWidth(0), s.Gap(8)).Children(func() {
 			flowLabel(p, a.t(label))
@@ -173,40 +149,40 @@ func (a *App) renderRoleEditor(p components.Palette) {
 		})
 	}
 	field("flow.name", func() {
-		components.TextField(p, "flow-name", w.name, a.t("flow.roleExample")).Style(s.Height(38))
+		components.TextField(p, "flow-name", w.name, a.t("flow.roleExample")).Label(a.t("flow.roleExample")).Style(s.Height(38))
 	}, s.Width(s.Fill))
 	ui.Row().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
-		field("newWorktree.agentLabel", func() { a.renderRoleAgentPicker(p) }, s.Width(roleAgentWidth))
+		field("newWorktree.agentLabel", func() { a.renderRoleAgentPicker(p, w, refresh) }, s.Width(roleAgentWidth))
 		field("model.pickerTitle", func() {
-			components.TextField(p, "flow-model", w.model, a.t("flow.model")).Style(s.Height(38))
+			a.renderRoleModel(p, w)
 		}, s.Grow(1))
 	})
 	field("flow.prompt", func() {
 		flowTextArea(p, "flow-prompt", w.prompt, a.t("flow.promptHint"))
 	}, s.Width(s.Fill))
 	ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-		components.SecondaryButton(p, a.t("rename.cancel"), nil).OnClick(a.closeRoleEditor)
+		components.SecondaryButton(p, a.t("rename.cancel"), nil).OnClick(cancel)
 		components.PrimaryButton(p, a.t("flow.saveRole"), icons.check).Key("save-role").OnClick(func() {
 			r := w.role
 			r.Name = strings.TrimSpace(w.name.Peek())
 			r.Model = strings.TrimSpace(w.model.Peek())
 			r.Prompt = strings.TrimSpace(w.prompt.Peek())
-			if r.Name == "" || r.Prompt == "" || r.Provider == "" || slices.ContainsFunc(w.roles, func(v config.AgentRole) bool { return v.ID != r.ID && strings.EqualFold(v.Name, r.Name) }) {
+			if r.Name == "" || r.Prompt == "" || r.Provider == "" || slices.ContainsFunc(a.flow.roles, func(v config.AgentRole) bool { return v.ID != r.ID && strings.EqualFold(v.Name, r.Name) }) {
 				a.toast(a.t("flow.invalidRole"))
 				return
 			}
 			if r.ID == "" {
 				r.ID = a.nextID("role")
-				w.roles = append(w.roles, r)
+				a.flow.roles = append(a.flow.roles, r)
 			} else {
-				for i, v := range w.roles {
+				for i, v := range a.flow.roles {
 					if v.ID == r.ID {
-						w.roles[i] = r
+						a.flow.roles[i] = r
 					}
 				}
 			}
 			a.savePreferences()
-			a.closeRoleEditor()
+			saved(r)
 		})
 	})
 }
@@ -216,8 +192,13 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 	d := config.Flow{RepoID: w.project}
 	if original != nil {
 		d = *original
+		d.Tasks = slices.Clone(original.Tasks)
 		if d.State != "draft" && d.State != "pending" {
-			d.ID = ""
+			// Copy the plan and its assignments, never progress, branch or PR identity.
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			for _, task := range original.Tasks {
+				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
+			}
 		}
 	} else {
 		for i := range d.Roles {
@@ -280,23 +261,59 @@ func (a *App) pickFlowRole(p components.Palette, key string, slot *config.AgentR
 		bumpSig(a.sig.flowRev)
 	})
 }
+
+func (a *App) pickWorkerRole(p components.Palette, key string, slot *config.AgentRole, f *config.Flow, onPick func()) {
+	var workers []config.TeamWorker
+	if f != nil {
+		workers = confirmedWorkers(f)
+	}
+	if len(workers) == 0 {
+		a.pickFlowRole(p, key, slot, onPick)
+		return
+	}
+	id := a.t("flow.agentRequired")
+	var options []flowOption
+	for _, w := range workers {
+		options = append(options, flowOption{w.ID, a.workerName(w) + " · " + providerDisplayName(Provider(w.Role.Provider))})
+		if w.Role == *slot {
+			id = w.ID
+		}
+	}
+	if strings.HasPrefix(key, "reassign-") {
+		id = a.t("flow.reassign")
+	}
+	flowPicker(p, key, id, options, func(v string) {
+		for _, w := range workers {
+			if w.ID == v {
+				*slot = w.Role
+				if onPick != nil {
+					onPick()
+				}
+				bumpSig(a.sig.flowRev)
+				return
+			}
+		}
+	})
+}
+
 func (a *App) renderRolePickers(p components.Palette, roles *[4]config.AgentRole, f *config.Flow) {
 	type assignment struct {
 		label string
 		role  *config.AgentRole
+		team  *config.Flow
 	}
 	var assignments []assignment
 	for i, k := range []string{"lead", "front", "back", "review"} {
 		if f != nil && len(f.Tasks) > 0 && (i == flowFront || i == flowBack) {
 			continue
 		}
-		assignments = append(assignments, assignment{a.t("flow." + k), &roles[i]})
+		assignments = append(assignments, assignment{a.t("flow." + k), &roles[i], nil})
 	}
 	if f != nil {
 		for i := range f.Tasks {
 			task := &f.Tasks[i]
 			if !task.Step.Done || (f.Phase == "fix" && f.RepairOwner == task.ID) {
-				assignments = append(assignments, assignment{task.ID, &task.Role})
+				assignments = append(assignments, assignment{truncateRunes(task.ID+" · "+task.Title, 32), &task.Role, f})
 			}
 		}
 	}
@@ -308,8 +325,8 @@ func (a *App) renderRolePickers(p components.Palette, roles *[4]config.AgentRole
 			}
 			flowLabel(p, item.label)
 			ui.Box().Style(s.Grow(1))
-			a.pickFlowRole(p, fmt.Sprint("assign-", i), slot, func() {
-				if f == nil {
+			a.pickWorkerRole(p, fmt.Sprint("assign-", i), slot, item.team, func() {
+				if f == nil || f == &a.flow.draft {
 					return
 				}
 				for j := range firstTask + len(f.Tasks) {
@@ -342,6 +359,7 @@ func (a *App) renderFlowEditor(p components.Palette) {
 		flowPicker(p, "flow-repo", d.RepoID, repos, func(id string) {
 			if id != d.RepoID {
 				d.Source = ""
+				w.check.Set("")
 			}
 			d.RepoID = id
 			d.Base = a.preferredBaseBranch(*a.repoByID(id))
@@ -361,13 +379,20 @@ func (a *App) renderFlowEditor(p components.Palette) {
 		flowLabel(p, a.t("flow.roles"))
 		components.SecondaryButton(p, a.t("flow.newRole"), icons.plus).Key("inline-role").OnClick(func() { a.editRole(config.AgentRole{}) })
 	})
-	components.Card(p).Style(s.Padding(16), s.Gap(10)).Children(func() { a.renderRolePickers(p, &d.Roles, nil) })
+	components.Card(p).Style(s.Padding(16), s.Gap(10)).Children(func() { a.renderRolePickers(p, &d.Roles, d) })
 	a.renderRunOptions(p, d)
-	ui.Text(a.t("flow.teamHint")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(s.Fill))
+	hint := a.t("flow.teamHint")
+	if len(d.Tasks) > 0 {
+		hint = a.t("flow.savedPlan") + " · " + fmt.Sprint(len(d.Tasks))
+	}
+	ui.Text(hint).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(s.Fill))
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).OnClick(func() { a.goFlow("center") })
 		ui.Box().Style(s.Grow(1))
 		for _, item := range []struct{ key, state string }{{"saveDraft", "draft"}, {"later", "pending"}, {"manual", "manual"}, {"planFirst", "plan"}, {"launch", "build"}} {
+			if item.state == "plan" && len(d.Tasks) > 0 {
+				continue
+			}
 			var b ui.Element
 			if item.state == "build" {
 				b = components.PrimaryButton(p, a.t("flow."+item.key), icons.send)
@@ -393,7 +418,7 @@ func (a *App) submitFlow(state string) {
 		return
 	}
 	if state != "draft" {
-		for _, r := range d.Roles {
+		for _, r := range flowParticipants(&d) {
 			if !a.canSelectAgent(Provider(r.Provider)) {
 				a.toast(a.t("flow.agentRequired"))
 				return
@@ -410,12 +435,14 @@ func (a *App) submitFlow(state string) {
 	if f == nil {
 		f = a.newFlow(*repo, goal, d.Roles)
 	}
+	f.TokenBudget = d.TokenBudget
 	f.Parallel, f.Fallback = d.Parallel, d.Fallback
 	f.Goal = goal
 	f.CheckCommand = strings.TrimSpace(w.check.Peek())
 	f.RepoID = repo.ID
 	f.Base = d.Base
 	f.Roles = d.Roles
+	f.Tasks = d.Tasks
 	f.Source = d.Source
 	w.filter = ""
 	w.project = ""
@@ -429,10 +456,97 @@ func (a *App) submitFlow(state string) {
 	}
 	if state == "draft" || state == "pending" {
 		f.State = state
+		recordFlow(f, state, "", "")
 		a.savePreferences()
 		a.goFlow("center")
 		return
 	}
+	if state == "build" && len(f.Tasks) > 0 {
+		f.State = "confirm"
+		recordFlow(f, "confirm", "", "")
+		a.savePreferences()
+		a.showFlow(f)
+		return
+	}
 	a.showFlow(f)
 	a.startFlow(f, state)
+}
+
+func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
+	provider := Provider(w.role.Provider)
+	open := ui.NewSignal(false)
+	ui.Dynamic(func() {
+		a.sig.settingsRev.Get()
+		choices := a.modelsForProvider(provider)
+		current := w.model.Get()
+		label := current
+		if label == "" {
+			label = a.t("model.default")
+		}
+		for _, ch := range choices {
+			if ch.ID != "" && ch.ID == current && ch.Label != "" {
+				label = ch.Label
+			}
+		}
+		trigger := ui.ButtonBase().Key("role-model").Label(label).Style(s.Width(s.Fill), s.Height(38), s.Padding(0, 12), s.Align(s.Center), s.Gap(8), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl), s.Cursor(s.CursorPointer), s.Hover(s.BorderColor(p.BorderStrong))).OnClick(func() { open.Set(!open.Peek()) })
+		trigger.Children(func() {
+			ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(13), s.TextColor(p.Text))
+			ui.Icon(icons.chevronD).Style(s.FontSize(14), s.TextColor(p.TextSecondary))
+		})
+		ui.PopoverBase(trigger, open, func(panel ui.Element) {
+			panel.Key("role-model-menu").Style(components.MenuSurface(p), s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
+				pick := func(id string) { open.Set(false); w.model.Set(id) }
+				a.renderCustomModelRow(p, "role-model-", pick)
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
+					row := func(id, name string) {
+						var icon *ui.SVG
+						if current == id {
+							icon = icons.check
+						}
+						components.MenuItem(p, "role-model-"+id, icon, name, "", nil).OnClick(func() { pick(id) })
+					}
+					row("", a.t("model.default"))
+					ids := map[string]bool{"": true}
+					for _, choice := range choices {
+						if ids[choice.ID] {
+							continue
+						}
+						ids[choice.ID] = true
+						name := choice.Label
+						if name == "" {
+							name = choice.ID
+						}
+						row(choice.ID, name)
+					}
+				})
+			})
+		}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6, EdgeMargin: 8})
+	})
+}
+
+func (a *App) renderFlowTemplates(p components.Palette) {
+	opts := []flowOption{{"parallel", a.t("flow.parallelTeam")}, {"sequence", a.t("flow.apiFirst")}}
+	for _, run := range a.flow.runs {
+		if run.State == "done" || run.State == "merged" {
+			opts = append(opts, flowOption{run.ID, a.flowProjectName(run) + " · " + run.Goal})
+		}
+	}
+	flowPicker(p, "flow-templates", a.t("flow.templates"), opts, func(id string) {
+		for _, run := range a.flow.runs {
+			if run.ID == id {
+				a.editFlow(run, nil)
+				return
+			}
+		}
+		a.editFlow(nil, nil)
+		d := &a.flow.draft
+		d.Tasks = []config.FlowTask{
+			{ID: "api", Title: a.t("flow.back"), Role: d.Roles[flowBack]},
+			{ID: "ui", Title: a.t("flow.front"), Role: d.Roles[flowFront]},
+		}
+		if id == "sequence" {
+			d.Tasks[1].DependsOn = []string{"api"}
+		}
+		bumpSig(a.sig.flowRev)
+	})
 }

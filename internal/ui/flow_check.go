@@ -30,7 +30,7 @@ func (a *App) verifyFlow(f *config.Flow) {
 	}
 	a.flow.checks[f] = cancel
 	f.State, f.Phase, f.CheckedSHA, f.Error = "checking", "verify", "", ""
-	a.flowChanged()
+	a.flowTransition(f)
 	go func() {
 		defer cancel()
 		err := tree.Validate(ctx, root)
@@ -56,7 +56,7 @@ func (a *App) verifyFlow(f *config.Flow) {
 				if errors.As(err, &exit) {
 					f.State = "revise"
 				}
-				a.flowChanged()
+				a.flowTransition(f)
 				return
 			}
 			f.CheckedSHA = rev

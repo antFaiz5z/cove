@@ -59,6 +59,9 @@ func stepRole(f *config.Flow, i int) config.AgentRole {
 }
 
 func roleSlot(f *config.Flow, i int) *config.AgentRole {
+	if i == flowTest && f.Tester != nil {
+		return f.Tester
+	}
 	if i == flowFix {
 		if j := ownerIndex(f, f.RepairOwner); j >= 0 {
 			i = j
@@ -68,6 +71,26 @@ func roleSlot(f *config.Flow, i int) *config.AgentRole {
 		return &f.Tasks[i-firstTask].Role
 	}
 	return &f.Roles[flowRoles[i]]
+}
+
+var taskSymbol = regexp.MustCompile(`[A-Za-z_][A-Za-z_0-9]*\(`)
+
+// The short form is display-only. Prompts and approval edits use stepTitle.
+func taskLabel(a *App, f *config.Flow, i int) string {
+	if i < firstTask {
+		return stepTitle(a, f, i)
+	}
+	task := f.Tasks[i-firstTask]
+	title, _, brief := strings.Cut(task.Title, " — ")
+	if !brief && len([]rune(title)) > 32 {
+		// Older plans often begin with a full signature and implementation notes.
+		if symbol := taskSymbol.FindString(title); symbol != "" {
+			title = strings.TrimSuffix(symbol, "(")
+		} else if first, _, ok := strings.Cut(title, "。"); ok && first != "" {
+			title = first
+		}
+	}
+	return task.ID + " · " + truncateRunes(strings.TrimSpace(title), 32)
 }
 
 func stepTitle(a *App, f *config.Flow, i int) string {
@@ -97,12 +120,34 @@ func readyWorkers(f *config.Flow) []int {
 
 var taskID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$`)
 
+// A team confirms its own roster. Standalone board drafts can still use the role library.
+func confirmedWorkers(f *config.Flow) []config.TeamWorker {
+	if len(f.Workers) > 0 {
+		return f.Workers
+	}
+	if f.Source == "" {
+		return nil
+	}
+	return []config.TeamWorker{{ID: "front", Role: f.Roles[1]}, {ID: "back", Role: f.Roles[2]}}
+}
+
+func (a *App) planWorkers(f *config.Flow) []config.TeamWorker {
+	if workers := confirmedWorkers(f); len(workers) > 0 {
+		return workers
+	}
+	workers := []config.TeamWorker{{ID: "front", Role: f.Roles[1]}, {ID: "back", Role: f.Roles[2]}}
+	for _, role := range a.flow.roles {
+		workers = append(workers, config.TeamWorker{ID: role.ID, Role: role})
+	}
+	return workers
+}
+
 func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error) {
 	invalid := errors.New(a.t("flow.invalidPlan"))
 	var plan struct {
 		Tasks []struct {
-			ID, Title, Role string
-			Depends         []string `json:"depends_on"`
+			ID, Title, Details, Role string
+			Depends                  []string `json:"depends_on"`
 		}
 	}
 	text = strings.TrimSpace(text)
@@ -115,9 +160,9 @@ func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error)
 	if !json.Valid([]byte(text)) || decoder.Decode(&plan) != nil || len(plan.Tasks) == 0 || len(plan.Tasks) > 12 {
 		return nil, invalid
 	}
-	roles := map[string]config.AgentRole{"front": f.Roles[1], "back": f.Roles[2]}
-	for _, r := range a.flow.roles {
-		roles[r.ID] = r
+	roles := map[string]config.AgentRole{}
+	for _, w := range a.planWorkers(f) {
+		roles[w.ID] = w.Role
 	}
 	var tasks []config.FlowTask
 	for _, item := range plan.Tasks {
@@ -126,7 +171,13 @@ func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error)
 			return nil, invalid
 		}
 
-		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: item.Title, DependsOn: item.Depends, Role: role})
+		// The editable assignment remains a single value so changes to either
+		// part survive saving, reordering, copying and handing off a task.
+		title := strings.TrimSpace(item.Title)
+		if details := strings.TrimSpace(item.Details); title != "" && details != "" {
+			title += " — " + details
+		}
+		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: title, DependsOn: item.Depends, Role: role})
 	}
 	if !validPlan(tasks) {
 		return nil, invalid
@@ -159,13 +210,15 @@ func validPlan(tasks []config.FlowTask) bool {
 	return true
 }
 
-func (a *App) taskContract() string {
-	names := map[string]string{"front": a.t("flow.front"), "back": a.t("flow.back")}
-	for _, role := range a.flow.roles {
-		names[role.ID] = role.Name
+func (a *App) taskContract(f *config.Flow) string {
+	workers := a.planWorkers(f)
+	names := map[string]string{}
+	for _, w := range workers {
+		names[w.ID] = a.workerName(w)
 	}
 	roles, _ := json.Marshal(names)
-	return a.t("flow.instruction.split") + "\nrole = " + string(roles) + "\n" + `{"tasks":[{"id":"api","title":"...","role":"back","depends_on":[]},{"id":"ui","title":"...","role":"front","depends_on":["api"]}]}`
+	example := workers[0].ID
+	return a.t("flow.instruction.split") + "\nrole = " + string(roles) + "\n" + fmt.Sprintf(`{"tasks":[{"id":"task1","title":"...","details":"...","role":%q,"depends_on":[]}]}`, example)
 }
 
 func taskSummary(f *config.Flow) string {
@@ -198,12 +251,13 @@ func (a *App) finishQuality(f *config.Flow, i int, text string) {
 		}
 	}
 	if len(last) == 1 && last[0] == "COVE_PASS" {
+		recordFlow(f, "done", stepTitle(a, f, i), stepRole(f, i).Provider)
 		f.Steps[i].Done = true
 		if i == flowTest {
 			a.startFlow(f, "review")
 		} else {
 			f.State = "accept"
-			a.flowChanged()
+			a.flowTransition(f)
 		}
 		return
 	}
@@ -220,19 +274,30 @@ func (a *App) finishQuality(f *config.Flow, i int, text string) {
 	a.flowFailure(f, errors.New(a.t("flow.invalidVerdict")))
 }
 
+func repairable(f *config.Flow, id string) bool {
+	i := ownerIndex(f, id)
+	return i >= 0 && !stepAt(f, i).Skipped
+}
+
 func (a *App) requestRepair(f *config.Flow, owner string) {
+	if !repairable(f, owner) {
+		owner = ""
+	}
 	if owner != f.RepairOwner {
 		// Even two roles backed by the same model must not resume each other's session.
+		rememberFlowThread(f, f.Steps[flowFix].ThreadID)
 		f.Steps[flowFix] = config.FlowStep{}
 	}
 	f.RepairOwner = owner
 	f.State = "revise"
-	if ownerIndex(f, owner) >= 0 && f.Repairs < 2 {
+	// A reviewer recommends an owner. The user can inspect the report and
+	// choose a different owner before dispatching. Test failures retain bounded retries.
+	if f.Phase == "test" && owner != "" && f.Repairs < 2 {
 		f.Repairs++
 		a.startFlow(f, "fix")
 		return
 	}
-	a.flowChanged()
+	a.flowTransition(f)
 }
 
 func stepSlug(f *config.Flow, i int) string {

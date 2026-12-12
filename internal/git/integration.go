@@ -135,3 +135,56 @@ func BranchHead(ctx context.Context, root, branch string) (string, error) {
 	sha, err := runGit(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
 	return strings.TrimSpace(sha), err
 }
+
+// FastForwardBranch never switches the user's main checkout. Git also rejects
+// a concurrent checkout when we temporarily attach an unused local branch.
+func FastForwardBranch(ctx context.Context, root, branch string, source Checkout, reviewed string) (err error) {
+	if _, err = BranchHead(ctx, root, branch); err != nil {
+		return err
+	}
+	if err = source.Validate(ctx, root); err != nil {
+		return err
+	}
+	list, err := runGit(ctx, root, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	base := Checkout{Branch: branch}
+	var path string
+	for _, field := range strings.Split(list, "\x00") {
+		if p, ok := strings.CutPrefix(field, "worktree "); ok {
+			path = p
+		}
+		if field == "branch refs/heads/"+branch {
+			if base.Path != "" {
+				return fmt.Errorf("multiple checkouts for %s", branch)
+			}
+			base.Path = path
+		}
+	}
+	if base.Path == "" {
+		base.Path, err = os.MkdirTemp("", "cove-merge-*")
+		if err != nil {
+			return err
+		}
+		if _, err = runGit(ctx, root, "worktree", "add", "--no-guess-remote", "--", base.Path, branch); err != nil {
+			os.Remove(base.Path)
+			return err
+		}
+		defer func() {
+			_, cleanup := runGit(context.WithoutCancel(ctx), root, "worktree", "remove", "--", base.Path)
+			err = errors.Join(err, cleanup)
+		}()
+	}
+	return FastForward(ctx, base, source, reviewed)
+}
+
+// ChangedFileCount reads only names, including those containing newlines.
+// Loading the full patches is deferred until the user opens Results.
+func ChangedFileCount(ctx context.Context, root, base, head string) (int, error) {
+	out, err := runGit(ctx, root, "diff", "--name-only", "-z", base, head, "--")
+	if err != nil {
+		return 0, err
+	}
+	return strings.Count(out, "\x00"), nil
+}

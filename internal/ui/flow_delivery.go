@@ -33,7 +33,7 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 		d.Repo = f.PRRepo
 	}
 	f.State, f.Phase, f.Error = "delivering", "merge", ""
-	a.flowChanged()
+	a.flowTransition(f)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -54,7 +54,7 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 			} else {
 				f.State = state
 			}
-			a.flowChanged()
+			a.flowTransition(f)
 		})
 	}()
 }

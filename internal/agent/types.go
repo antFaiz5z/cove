@@ -94,6 +94,8 @@ type PlanStep struct {
 
 // UsageStats reports token accounting and optional USD cost for a turn.
 type UsageStats struct {
+	// SessionTotal marks a cumulative snapshot, as opposed to one turn's usage.
+	SessionTotal   bool `json:",omitempty"`
 	InputTokens    int
 	OutputTokens   int
 	CachedTokens   int

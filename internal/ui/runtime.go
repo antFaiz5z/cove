@@ -817,6 +817,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	if a.Runner == nil && !useBackground {
 		return
 	}
+	a.invalidateRepairGrants(th.WorktreePath)
 	th.cancelTurn()
 	terminalDone := th.closeAgentTUI()
 	// A preview or failed launch can also hold a now-stale resume command.
@@ -1361,7 +1362,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 					ctxWin = msg.Usage.ContextWindow
 				}
 			}
+			usageSession := ""
+			if ev.Usage.SessionTotal {
+				usageSession = th.SessionID
+				if usageSession == "" {
+					usageSession = th.ID
+				}
+			}
 			msg.Usage = &MessageUsage{
+				UsageSession:   usageSession,
 				InputTokens:    ev.Usage.InputTokens,
 				OutputTokens:   ev.Usage.OutputTokens,
 				CachedTokens:   ev.Usage.CachedTokens,

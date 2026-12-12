@@ -63,34 +63,91 @@ func (a *App) goFlow(page string) {
 }
 
 func (a *App) showFlow(f *config.Flow) {
+	i := flowPlan
+	if j := ownerIndex(f, f.RepairOwner); f.State == "revise" && j >= 0 {
+		i = j
+	}
+	a.showFlowMember(f, i)
+}
+
+func (a *App) showFlowMember(f *config.Flow, member int) {
+	a.flow.initialMember = member
 	if a.flow.page != "editPlan" {
-		a.flow.detailFromInbox = a.flow.page == "inbox"
+		a.flow.detailBack = "center"
+		if a.flow.page == "inbox" || a.flow.page == "agents" {
+			a.flow.detailBack = a.flow.page
+		}
 	}
 	a.flow.selected = f
 	a.flow.prTitle = ui.NewSignal(truncateRunes(strings.Split(f.Goal, "\n")[0], 100))
-	a.flow.feedback = ui.NewSignal(f.Feedback)
 	a.goFlow("detail")
+}
+
+const (
+	flowRailWidth                 = 48
+	flowPanelHeaderHeight float32 = 52
+)
+
+// TitleBar.Left is measured from the window edge. Both sidebar and tab
+// strip already start one navigation rail in from that edge.
+func workspaceTitleInset(bar ui.TitleBar) float32 {
+	return max(8, bar.Left-flowRailWidth+4)
+}
+
+// GTK can place controls on either or both sides. Only the panel touching
+// each window edge should reserve the corresponding inset.
+func flowPanelHeaders(p components.Palette, collapsed *ui.Signal[bool]) (sidebar, content s.Attr) {
+	bar := ui.Current().TitleBar()
+	common := s.Of(
+		s.Height(func() s.Length { return s.Px(max(flowPanelHeaderHeight, bar.Get().Height)) }),
+		s.NoShrink(true), s.Align(s.Center), s.Gap(10),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle),
+	)
+	sidebar = s.Of(common, s.Padding(func() s.Edges {
+		return s.Pad(0, 12, 0, max(18, workspaceTitleInset(bar.Get())))
+	}))
+	content = s.Of(common, s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		if collapsed.Get() {
+			return s.Of(s.Background(p.Stage), s.Padding(0, 18+b.Right, 0, workspaceTitleInset(b)))
+		}
+		return s.Of(s.Background(p.Background), s.Padding(0, 18+b.Right, 0, 18))
+	}))
+	return sidebar, content
 }
 
 func (a *App) renderFlowRail(p components.Palette) {
 	page := a.flow.page
 	switch page {
-	case "new", "detail", "editPlan":
-		fromInbox := page != "new" && a.flow.detailFromInbox
+	case "new":
 		page = "center"
-		if fromInbox {
-			page = "inbox"
-		}
+	case "detail", "editPlan":
+		page = a.flow.detailBack
 	case "role":
-		page = "roles"
+		page = "agents"
+		if a.flow.inlineRole {
+			page = "center"
+		}
 	}
-	ui.Column().Key("flow-rail").Style(s.Width(48), s.Height(s.Fill), s.NoShrink(true), s.Background(p.Stage), s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle), s.Align(s.Center), s.Padding(0, 0, 12, 0), s.Gap(7)).Children(func() {
-		ui.Box().DragWindow().Style(s.Height(46), s.Width(s.Fill))
+	bar := ui.Current().TitleBar()
+	ui.Column().Key("flow-rail").Style(
+		s.Width(flowRailWidth), s.Height(s.Fill), s.NoShrink(true), s.Background(p.Stage),
+		s.Align(s.Center), s.Padding(0, 0, 12, 0), s.Gap(7),
+	).Children(func() {
+		ui.Box().DragWindow().Style(s.Height(func() s.Length {
+			return s.Px(max(float32(40), bar.Get().Height))
+		}), s.Width(s.Fill), s.NoShrink(true))
+		if a.flow.page == "agents" || a.flow.page == "inbox" {
+			ui.Box().PassThrough(true).Style(
+				s.Position(s.Absolute), s.Right(0), s.Bottom(0), s.Width(1), s.Background(p.BorderSubtle),
+				s.Top(func() s.Length { return s.Px(max(flowPanelHeaderHeight, bar.Get().Height)) }),
+			)
+		}
 		for _, item := range []struct {
 			page, label string
 			icon        *ui.SVG
 		}{
-			{"", "app.menu.workspace", icons.chatIcon}, {"center", "flow.center", icons.split}, {"roles", "flow.roles", icons.brain}, {"inbox", "flow.inbox", icons.inbox},
+			{"", "app.menu.workspace", icons.chatIcon}, {"center", "flow.center", icons.split}, {"agents", "agents.title", icons.brain}, {"inbox", "flow.inbox", icons.inbox},
 		} {
 			label := a.t(item.label)
 			ui.Box().Key("nav-slot-"+item.page).Style(s.Width(34), s.Height(34)).Children(func() {
@@ -110,17 +167,27 @@ func (a *App) renderFlowRail(p components.Palette) {
 
 func (a *App) renderFlowPage(p components.Palette) {
 	w := &a.flow
+	if w.page == "agents" {
+		a.renderAgents(p)
+		return
+	}
 	if w.page == "inbox" {
 		a.renderInbox(p)
 		return
 	}
-	ui.Row().DragWindow().Style(s.Height(60), s.NoShrink(true), s.Padding(0, 22, 0, 54), s.Align(s.Center), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+	bar := ui.Current().TitleBar()
+	ui.Row().DragWindow().Style(
+		s.Height(func() s.Length { return s.Px(max(float32(60), bar.Get().Height)) }),
+		s.Padding(func() s.Edges {
+			b := bar.Get()
+			return s.Pad(0, 22+b.Right, 0, max(22, workspaceTitleInset(b)))
+		}),
+		s.Background(p.Stage), s.NoShrink(true), s.Align(s.Center), s.Gap(10),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle),
+	).Children(func() {
 		back := "center"
-		if w.page == "detail" && w.detailFromInbox {
-			back = "inbox"
-		}
-		if w.page == "role" {
-			back = "roles"
+		if w.page == "detail" && w.detailBack != "" {
+			back = w.detailBack
 		}
 		if w.page == "editPlan" {
 			back = "detail"
@@ -141,11 +208,14 @@ func (a *App) renderFlowPage(p components.Palette) {
 			if th := a.activeThread(); th != nil && !th.IsDemo && th.hasGitRepo() && len(th.Messages) > 0 {
 				components.GhostButton(p, a.t("flow.fromChat"), icons.chatIcon, p.TextSecondary, false).Key("flow-source").OnClick(func() { a.editFlow(nil, th) })
 			}
+			a.renderFlowTemplates(p)
 			components.PrimaryButton(p, a.t("flow.new"), icons.plus).Key("flow-new").OnClick(func() { a.editFlow(nil, nil) })
-		case "roles":
-			components.PrimaryButton(p, a.t("flow.newRole"), icons.plus).Key("flow-role-new").OnClick(func() { a.editRole(config.AgentRole{}) })
 		}
 	})
+	if w.page == "detail" {
+		a.renderFlowConsole(p, w.selected)
+		return
+	}
 	if w.page == "center" {
 		a.renderBoard(p)
 		return
@@ -157,14 +227,10 @@ func (a *App) renderFlowPage(p components.Palette) {
 				switch w.page {
 				case "new":
 					a.renderFlowEditor(p)
-				case "roles":
-					a.renderFlowRoles(p)
 				case "role":
 					a.renderRoleEditor(p)
 				case "editPlan":
 					a.renderPlanEditor(p, w.selected)
-				case "detail":
-					ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderFlowDetail(p, w.selected) })
 				}
 			})
 		})
@@ -263,6 +329,19 @@ func (a *App) renderBoard(p components.Palette) {
 				components.IconButton(p, a.t("flow.clear"), icons.closeX, false).OnClick(func() { w.filter = ""; w.project = ""; bumpSig(a.sig.flowRev) })
 			}
 			ui.Box().Style(s.Grow(1))
+			limits := []flowOption{{"0", a.t("flow.unlimited")}}
+			label := a.t("flow.unlimited")
+			for n := 1; n <= 12; n++ {
+				limits = append(limits, flowOption{fmt.Sprint(n), fmt.Sprint(n)})
+			}
+			if w.workerCap > 0 {
+				label = fmt.Sprint(w.workerCap)
+			}
+			flowPicker(p, "flow-global", a.t("flow.globalParallel")+" · "+label, limits, func(id string) {
+				fmt.Sscan(id, &w.workerCap)
+				a.refillWorkers(nil)
+				a.flowChanged()
+			})
 			for i, name := range []string{"board", "list"} {
 				components.GhostButton(p, a.t("flow."+name), []*ui.SVG{icons.split, icons.listChecks}[i], p.TextSecondary, w.list == (i == 1)).Key("flow-" + name).OnClick(func() { w.list = i == 1; bumpSig(a.sig.flowRev) })
 			}
@@ -353,11 +432,14 @@ func (a *App) renderLane(p components.Palette, n, cols int, items []*config.Flow
 
 func flowParticipants(f *config.Flow) []config.AgentRole {
 	if len(f.Tasks) == 0 {
-		return f.Roles[:]
+		return teamMembers(f.Roles, f.Workers, f.Tester)
 	}
 	team := []config.AgentRole{f.Roles[0]}
 	for _, task := range f.Tasks {
 		team = append(team, task.Role)
+	}
+	if f.Tester != nil {
+		team = append(team, *f.Tester)
 	}
 	return append(team, f.Roles[3])
 }

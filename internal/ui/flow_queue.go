@@ -53,6 +53,7 @@ func (a *App) skipWorker(f *config.Flow, i int) {
 	}
 	step := stepAt(f, i)
 	step.Skipped = true
+	recordFlow(f, "skipped", stepTitle(a, f, i), stepRole(f, i).Provider)
 	step.Hold, step.Problem = "", ""
 	a.scheduleWorkers(f)
 }
@@ -66,6 +67,7 @@ func (a *App) pauseWorker(f *config.Flow, i int) {
 		return
 	}
 	step.Hold = "paused"
+	recordFlow(f, "paused", stepTitle(a, f, i), stepRole(f, i).Provider)
 	if step.Running {
 		step.Running = false
 		step.Previous = step.ThreadID
@@ -108,15 +110,52 @@ func (a *App) resumeWorker(f *config.Flow, i int) {
 // Worktrees for the whole batch are prepared together. Only occupy a slot
 // while validating or running a job, and refill it as soon as a sibling ends.
 func (a *App) scheduleWorkers(f *config.Flow) {
+	a.scheduleBatch(f)
+	a.refillWorkers(f)
+}
+
+func (a *App) refillWorkers(except *config.Flow) {
+	for _, other := range a.flow.runs {
+		if other != except && other.Phase == "build" && other.State == "build" && !other.Archived && a.workerSlots(other) > 0 {
+			a.scheduleBatch(other)
+		}
+	}
+}
+
+func (a *App) workerSlots(f *config.Flow) int {
+	slots := workerLimit(f)
+	for _, i := range workerIndexes(f) {
+		if stepAt(f, i).Running {
+			slots--
+		}
+	}
+	if a.flow.workerCap == 0 {
+		return slots
+	}
+	available := a.flow.workerCap
+	for _, other := range a.flow.runs {
+		for _, i := range workerIndexes(other) {
+			if stepAt(other, i).Running {
+				available--
+			}
+		}
+	}
+	return min(slots, available)
+}
+
+func (a *App) scheduleBatch(f *config.Flow) {
 	if f.State == "cancelled" || f.Archived || a.flow.closed {
 		return
 	}
 	wave := readyWorkers(f)
-	slots := workerLimit(f)
-	for _, i := range wave {
-		if stepAt(f, i).Running {
-			slots--
+	slots := a.workerSlots(f)
+	// A budget is a dispatch gate. Do not interrupt work already in flight.
+	if !batchComplete(f) && a.budgetReached(f) {
+		if !flowRunning(f) {
+			f.State, f.Error = "paused", a.t("flow.budgetHit")
 		}
+		a.flowTransition(f)
+		return
 	}
 	f.State, f.Error = "build", ""
 	for _, i := range wave {
@@ -158,8 +197,9 @@ func (a *App) scheduleWorkers(f *config.Flow) {
 					s.Problem = a.t("flow.agentRequired")
 				default:
 					th = a.flowThread(f, i, tree)
+					recordFlow(f, "build", stepTitle(a, f, i), string(th.Provider))
 					a.dispatchPromptToThread(nil, th, a.flowPrompt(f, i), nil, nil)
-					a.flowChanged()
+					a.flowTransition(f)
 					return
 				}
 				s.Running = false
@@ -172,13 +212,21 @@ func (a *App) scheduleWorkers(f *config.Flow) {
 		f.State = "integrate"
 	} else if !flowRunning(f) {
 		for _, i := range wave {
+			step := stepAt(f, i)
+			if !workerFinished(step) && step.Hold == "" {
+				// Waiting for a global slot. A held sibling must not hide this run from refill.
+				a.flowTransition(f)
+				return
+			}
+		}
+		for _, i := range wave {
 			s := stepAt(f, i)
 			if s.Hold != "" && (f.State == "build" || f.State == "paused") {
 				f.State, f.Error = s.Hold, s.Problem
 			}
 		}
 	}
-	a.flowChanged()
+	a.flowTransition(f)
 }
 
 var quotaStatus = regexp.MustCompile(`(?i)\b(?:http|status|error|rejected|code)[ :()=]*429\b|^429\b|\bquota\b|\brate[ _-]?limit|usage limit|额度|配额|too many requests`)
@@ -198,6 +246,7 @@ func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
 		state = "quota"
 		// Only the explicitly selected provider may receive a handoff, once.
 		if f.Fallback != "" && s.Backup == "" && f.Fallback != stepRole(f, i).Provider && a.canSelectAgent(Provider(f.Fallback)) {
+			recordFlow(f, "quota", stepTitle(a, f, i), stepRole(f, i).Provider)
 			s.Backup = f.Fallback
 			s.Previous = s.ThreadID
 			if f.Phase == "build" {
@@ -214,5 +263,5 @@ func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
 		return
 	}
 	f.State, f.Error = state, reason
-	a.flowChanged()
+	a.flowTransition(f)
 }

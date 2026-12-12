@@ -328,3 +328,361 @@ func TestFlowManualPlanAndReassign(t *testing.T) {
 		t.Fatal("changed unrelated assignment")
 	}
 }
+
+func TestFlowBusyTransition(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := a.newFlow(a.Repos[0], "Example workflow", [4]config.AgentRole{})
+	f.Phase, f.State = "test", "test"
+	worker := &Thread{ID: "fixture-worker", Status: StatusRunning, RunHandle: agent.NewRunHandle(func() {}, make(chan struct{}))}
+	test := &Thread{ID: "fixture-test", Status: StatusReady}
+	a.Threads = append(a.Threads, worker, test)
+	defer func() { worker.RunHandle = nil }()
+	f.Steps[flowFront] = config.FlowStep{ThreadID: worker.ID, Done: true}
+	f.Steps[flowTest] = config.FlowStep{ThreadID: test.ID, Running: true}
+	a.showFlow(f)
+	tt.Frame()
+	a.flowTurnEnded(test, &Message{Text: "COVE_PASS"})
+	worker.RunHandle = nil
+	worker.Status = StatusReady
+	a.flowTurnEnded(worker, &Message{Text: "Sample follow-up"})
+	a.Sync()
+	tt.Frame()
+	if f.State != "paused" || f.Phase != "review" || !f.Steps[flowTest].Done || !tt.HasText(a.t("flow.retry")) {
+		t.Fatalf("lost transition %s/%s", f.State, f.Phase)
+	}
+	f.State, f.Phase = "test", "test"
+	a.restoreFlows(config.Preferences{Flows: a.savedFlows()})
+	if restored := a.flow.runs[0]; restored.State != "paused" || restored.Phase != "review" {
+		t.Fatal("stalled state after restore")
+	}
+}
+
+func TestFlowSkippedRepair(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := a.newFlow(a.Repos[0], "Sample workflow", [4]config.AgentRole{})
+	f.Tasks = []config.FlowTask{{ID: "one", Title: "Completed", Step: config.FlowStep{Done: true}, Integrated: true}, {ID: "two", Title: "Skipped", Step: config.FlowStep{Skipped: true}, Integrated: true}}
+	f.State, f.Phase = "review", "review"
+	a.finishQuality(f, flowReview, "COVE_REVISE two")
+	if f.State != "revise" || f.RepairOwner != "" || f.Repairs != 0 {
+		t.Fatalf("repair of skipped task: %s %q %d", f.State, f.RepairOwner, f.Repairs)
+	}
+	a.showFlow(f)
+	tt.Frame()
+	before := strings.Count(strings.Join(tt.Texts(), "\n"), "two · Skipped")
+	if err := tt.Click(a.t("flow.owner")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(strings.Join(tt.Texts(), "\n"), "two · Skipped") != before {
+		t.Fatal("skipped option selectable")
+	}
+	f.RepairOwner = "two"
+	a.startFlow(f, "fix")
+	if f.State != "revise" {
+		t.Fatal("started skipped repair")
+	}
+}
+
+func TestFlowRestoreCancelled(t *testing.T) {
+	for _, state := range []string{"accept", "confirm", "build", "checkpoint", "merge", "review", "pending", "draft", "integrate", "verify"} {
+		t.Run(state, func(t *testing.T) {
+			a, tt := newHeadlessApp(false, "en")
+			defer a.Close()
+			f := a.newFlow(a.Repos[0], "Sample workflow", [4]config.AgentRole{})
+			f.Tasks = []config.FlowTask{{ID: "a", Title: "Example", Step: config.FlowStep{Done: true, ThreadID: "example-worker"}, Integrated: true}, {ID: "b", Title: "Next", DependsOn: []string{"a"}}}
+			f.State, f.Phase = state, state
+			f.Steps[0].ThreadID = "fixture-lead"
+			f.BaseSHA = "fixture"
+			if state == "build" {
+				f.Tasks[1].Step.Running = true
+			}
+			if state == "review" {
+				f.Steps[flowReview].Running = true
+			}
+			a.pauseFlow(f, "cancelled")
+			a.restoreFlows(config.Preferences{Flows: a.savedFlows()})
+			f = a.flow.runs[0]
+			a.showFlow(f)
+			tt.Frame()
+			if err := tt.Click(a.t("flow.restore")); err != nil {
+				t.Fatal(err)
+			}
+			want := state
+			if state == "build" || state == "review" {
+				want = "paused"
+			}
+			if f.State != want || len(f.Tasks) != 2 || !f.Tasks[0].Integrated || f.Steps[0].ThreadID != "fixture-lead" || f.BaseSHA != "fixture" || flowRunning(f) {
+				t.Fatalf("restore state=%s tasks=%d", f.State, len(f.Tasks))
+			}
+		})
+	}
+}
+
+func TestFlowReusePlan(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.Repos = []Repo{{ID: "fixture", Name: "mock-repo", BaseBranch: "main"}}
+	r := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(a.Repos[0], "Example workflow", [4]config.AgentRole{r, r, r, r})
+	f.State, f.PRNumber, f.Reviewed = "done", 12, "example"
+	f.Tasks = []config.FlowTask{{ID: "one", Title: "Task 1", Role: r, Step: config.FlowStep{Done: true, ThreadID: "sample"}, Integrated: true}, {ID: "two", Title: "Task 2", Role: config.AgentRole{Provider: "claude", ID: "role-101", Name: "Example reviewer"}, DependsOn: []string{"one"}}}
+	a.showFlow(f)
+	tt.Frame()
+	for _, k := range []string{"reuse", "manual"} {
+		if err := tt.Click(a.t("flow." + k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := a.flow.selected
+	if len(a.flow.plan) != 2 || a.flow.plan[1].role.ID != "role-101" || len(a.flow.plan[1].deps) != 1 || a.flow.plan[1].deps[0] != "one" {
+		t.Fatal("lost reused plan")
+	}
+	if d == f || d.Tasks[0].Step.ThreadID != "" || d.Tasks[0].Integrated || d.PRNumber != 0 || d.Reviewed != "" {
+		t.Fatal("reused execution data")
+	}
+	a.flow.plan[0].title.Set("Changed")
+	a.savePlan(d)
+	if f.Tasks[0].Title != "Task 1" || d.Tasks[0].Title != "Changed" {
+		t.Fatal("aliased template")
+	}
+}
+
+func TestFlowConsole(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		locale := "en"
+		if dark {
+			locale = "zh-Hans"
+		}
+		a, tt := newHeadlessApp(dark, locale)
+		t.Cleanup(a.Close)
+		click := func(label string) {
+			t.Helper()
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shot := func(name string) {
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "console-"+locale+"-"+name+".png"), tt.Image())
+			}
+		}
+		r := config.AgentRole{Provider: "codex", Name: "Developer"}
+		lead := config.AgentRole{Provider: "claude", Name: "Coordinator"}
+		f := a.newFlow(a.Repos[0], "Add a filter to the sample dashboard", [4]config.AgentRole{lead, r, r, lead})
+		f.State, f.Phase = "build", "build"
+		f.Tasks = []config.FlowTask{{ID: "api", Title: "Define API", Role: r, Step: config.FlowStep{Done: true}, Integrated: true}, {ID: "ui", Title: "Add controls", DependsOn: []string{"api"}, Role: r, Step: config.FlowStep{Running: true, ThreadID: "mock-ui"}}, {ID: "qa", Title: "Add tests", DependsOn: []string{"api"}, Role: lead}, {ID: "docs", Title: "Update guide", Role: r, DependsOn: []string{"ui", "qa"}}}
+		th := &Thread{ID: "mock-ui", Provider: ProviderCodex, Title: "Sample UI", Status: StatusRunning, Messages: []*Message{{ID: "result", Text: "Building the sample controls", Usage: &MessageUsage{TotalTokens: 240}}}, RunHandle: agent.NewRunHandle(func() {}, make(chan struct{}))}
+		defer func() { th.RunHandle = nil }()
+		a.Threads = append(a.Threads, th)
+		a.showFlow(f)
+		tt.Frame()
+		if !tt.HasText(a.t("flow.graph")) || !tt.HasText("← ui, qa") {
+			t.Fatal("missing dependency view")
+		}
+		tt.Frame()
+		click("ui · Add controls")
+		if !tt.HasText("Building the sample controls") || !tt.HasText(a.formatUsageSummary(&MessageUsage{TotalTokens: 240})) {
+			t.Fatal("task context missing")
+		}
+		shot("graph")
+		click(a.t("flow.message"))
+		tt.Type("Use sample colors")
+		click(a.t("chat.send"))
+		if len(th.Queue) != 1 || th.Queue[0].Text != "Use sample colors" {
+			t.Fatal("message not sent to selected worker")
+		}
+		click("@")
+		click("@ qa · Add tests")
+		if !tt.HasText(a.t("flow.beforeStart")) {
+			t.Fatal("wrong target")
+		}
+		click("@")
+		click("@ ui · Add controls")
+		f.State = "merging"
+		a.flowChanged()
+		tt.Frame()
+		if _, ok := tt.Find(a.t("chat.send")); ok {
+			t.Fatal("manual chat available while merging")
+		}
+		f.State = "build"
+		a.flowChanged()
+		tt.Frame()
+		click(a.t("flow.tasksView"))
+		shot("list")
+		click(a.t("flow.activity") + " · 1")
+		shot("history")
+		tt.Resize(880, 580)
+		click(a.t("flow.graph"))
+		shot("compact")
+	}
+}
+
+func TestFlowRoleModelMenu(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.ProviderModels = map[Provider][]agent.ModelChoice{ProviderCodex: {{ID: "sample", Label: "Sample model"}}}
+	a.editRole(config.AgentRole{Provider: "codex", Name: "Fixture", Prompt: "Check sample"})
+	tt.Frame()
+	for _, label := range []string{a.t("model.default"), "Sample model", a.t("flow.saveRole")} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(a.flow.roles) != 1 || a.flow.roles[0].Model != "sample" {
+		t.Fatal("model id was not saved")
+	}
+}
+
+func TestFlowTemplateAndPausedPlan(t *testing.T) {
+	a, tt := newHeadlessApp(true, "zh-Hans")
+	defer a.Close()
+	a.Repos = []Repo{{ID: "repo-501", Name: "Example", BaseBranch: "main"}}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("编排中心")
+	click("编排模板")
+	click("先后端，再前端")
+	a.flow.prompt.Set("Implement sample")
+	tt.Frame()
+	if !tt.HasText("ui") {
+		t.Fatal("missing task assignment")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "flow-template.png"), tt.Image())
+	}
+	click(a.t("flow.launch"))
+	f := a.flow.selected
+	if f == nil || f.State != "confirm" || len(f.Tasks) != 2 || len(f.Tasks[1].DependsOn) != 1 || f.Tasks[1].DependsOn[0] != "api" {
+		t.Fatal("missing template")
+	}
+	f.State, f.Phase = "paused", "build"
+	f.Tasks[0].Step = config.FlowStep{Done: true, ThreadID: "fixture-api"}
+	f.Tasks[0].Integrated = true
+	f.Tasks[1].Step = config.FlowStep{ThreadID: "fixture-ui", Hold: "paused"}
+	a.flowChanged()
+	tt.Frame()
+	click(a.t("flow.editPlan"))
+	click(a.t("flow.addTask"))
+	a.flow.plan[2].title.Set("Documentation")
+	tt.Frame()
+	click(a.t("flow.dependencies"))
+	click("＋ ui · " + f.Tasks[1].Title)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "flow-paused.png"), tt.Image())
+	}
+	click(a.t("flow.savePlan"))
+	if f.State != "paused" || len(f.Tasks) != 3 || !f.Tasks[0].Integrated || f.Tasks[0].Step.ThreadID != "fixture-api" || f.Tasks[1].Step.Hold != "paused" || len(f.Tasks[2].DependsOn) != 1 || f.Tasks[2].DependsOn[0] != "ui" {
+		t.Fatal(f)
+	}
+	a.editPlan(f)
+	a.flow.plan[2].deps = []string{f.Tasks[2].ID}
+	a.savePlan(f)
+	if a.flow.page != "editPlan" || f.Tasks[2].DependsOn[0] != "ui" {
+		t.Fatal("accepted circular edit")
+	}
+}
+
+func TestFlowHistoryIsolation(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.restoreFlows(config.Preferences{Flows: []config.Flow{{ID: "flow-710", State: "done"}}})
+	old := a.flow.runs[0]
+	f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{})
+	th := &Thread{ID: "test-12", Provider: ProviderCodex}
+	a.Threads = append(a.Threads, th)
+	f.Phase, f.State = "test", "test"
+	f.Steps[flowTest] = config.FlowStep{ThreadID: th.ID, Running: true}
+	a.flowTurnEnded(th, &Message{Text: "incomplete test"})
+	if f.State != "failed" || len(old.History) != 0 {
+		t.Fatal("history changed for unrelated run", old.History)
+	}
+	for _, ev := range f.History {
+		if ev.State == "done" {
+			t.Fatal("invalid verdict recorded as success")
+		}
+	}
+}
+
+func TestFlowGlobalSlots(t *testing.T) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "seed")
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	a.PrefsPath = filepath.Join(t.TempDir(), "preferences.json")
+	repo := Repo{ID: "repo-101", Name: "fixture", Path: root, BaseBranch: "main"}
+	a.Repos = []Repo{repo}
+	runner := make(flowRunner, 6)
+	a.Runner = runner
+	role := config.AgentRole{Provider: "codex"}
+	makeRun := func(goal string) *config.Flow {
+		f := a.newFlow(repo, goal, [4]config.AgentRole{role, role, role, role})
+		f.Tasks = []config.FlowTask{{ID: "api", Title: "Sample", Role: role}}
+		a.startFlow(f, "build")
+		return f
+	}
+	for _, label := range []string{"Orchestration", "All runs · Unlimited", "1"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := makeRun("First")
+	frameUntil(t, tt, "first turn", func() bool { return len(runner) > 0 })
+	turn := <-runner
+	next := makeRun("Next")
+	frameUntil(t, tt, "second prepared", func() bool { return next.State != "queued" })
+	if next.State != "build" || flowRunning(next) || !flowRunning(first) {
+		t.Fatal("exceeded shared slot limit")
+	}
+	turn.emit(agent.Event{Kind: agent.EventDone})
+	frameUntil(t, tt, "second turn", func() bool { return len(runner) > 0 })
+	second := <-runner
+	if first.State != "integrate" || second.req.ThreadID != next.Tasks[0].Step.ThreadID {
+		t.Fatal("wrong handoff")
+	}
+	second.emit(agent.Event{Kind: agent.EventDone})
+	tt.Frame()
+	a.savePreferences()
+	a.drainPersistence()
+	prefs, err := config.Load(a.PrefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.restoreFlows(prefs)
+	a.goFlow("center")
+	tt.Frame()
+	if !tt.HasText("All runs · 1") {
+		t.Fatal("lost global limit")
+	}
+}
+
+func TestFlowBudget(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := a.newFlow(a.Repos[0], "Synthetic", [4]config.AgentRole{})
+	a.showFlow(f)
+	tt.Frame()
+	for _, label := range []string{"Unlimited", "10k"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.State, f.Phase = "test", "test"
+	th := &Thread{ID: "sample-test", Provider: ProviderCodex, Messages: []*Message{{ID: "test-output", Usage: &MessageUsage{TotalTokens: 9000}}}}
+	a.Threads = append(a.Threads, th, &Thread{ID: "sample-old", Messages: []*Message{{ID: "first-attempt", Usage: &MessageUsage{TotalTokens: 1000}}}})
+	f.Steps[flowTest] = config.FlowStep{ThreadID: th.ID, Running: true}
+	f.Steps[flowFix] = config.FlowStep{ThreadID: "sample-old", Previous: "sample-old"}
+	f.RepairOwner = "front"
+	a.requestRepair(f, "")
+	a.flowTurnEnded(th, &Message{Text: "COVE_PASS"})
+	tt.Frame()
+	if f.State != "paused" || f.Phase != "review" || flowUsage(a, f).TotalTokens != 10000 || !tt.HasText("10k") {
+		t.Fatal("lost usage or review gate", f.State, f.Phase, flowUsage(a, f))
+	}
+}

@@ -69,3 +69,40 @@ func TestFlowBaseRequiresExactLocalBranch(t *testing.T) {
 		t.Fatalf("wrong base %q %v", head, err)
 	}
 }
+
+func TestFastForwardBranch(t *testing.T) {
+	ctx := t.Context()
+	root := initSyntheticRepo(t)
+	main := HeadSHA(ctx, root)
+	gitCmd := func(dir string, args ...string) {
+		t.Helper()
+		if _, err := runGit(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wt := filepath.Join(t.TempDir(), "feature checkout")
+	gitCmd(root, "worktree", "add", "-b", "feature/sample", wt)
+	gitCmd(root, "branch", "unattached")
+	src := Checkout{Path: filepath.Join(t.TempDir(), "source"), Branch: "integration"}
+	gitCmd(root, "worktree", "add", "-b", src.Branch, src.Path)
+	gitCmd(src.Path, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "sample")
+	rev := HeadSHA(ctx, src.Path)
+	dirty := filepath.Join(wt, "pending")
+	if err := os.WriteFile(dirty, []byte("example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if FastForwardBranch(ctx, root, "feature/sample", src, rev) == nil {
+		t.Fatal("dirty branch accepted")
+	}
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"feature/sample", "unattached"} {
+		if err := FastForwardBranch(ctx, root, branch, src, rev); err != nil {
+			t.Fatal(err)
+		}
+		if head, err := BranchHead(ctx, root, branch); err != nil || head != rev || HeadSHA(ctx, root) != main {
+			t.Fatal("wrong branch updated", branch)
+		}
+	}
+}

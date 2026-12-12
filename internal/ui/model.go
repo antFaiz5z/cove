@@ -240,6 +240,7 @@ type PlanStep struct {
 
 // MessageUsage stores token accounting and optional USD cost for an assistant turn.
 type MessageUsage struct {
+	UsageSession   string
 	InputTokens    int
 	OutputTokens   int
 	CachedTokens   int
@@ -431,6 +432,7 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
+	Team              *config.ChatTeam
 	HandoffSource     string
 	HandoffGoal       string
 	cacheGeneration   string
