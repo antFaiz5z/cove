@@ -32,6 +32,7 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 		SHA:      f.Reviewed,
 		Previous: f.PRHead,
 		Title:    strings.TrimSpace(a.flowPRTitle(f).Peek()),
+		Body:     a.flowPRBody(f),
 		Number:   f.PRNumber,
 	}
 	if action == "publish" && d.Number == 0 && d.Title == "" {
@@ -66,6 +67,23 @@ func (a *App) deliverFlow(f *config.Flow, action string) {
 			a.flowTransition(f)
 		})
 	}()
+}
+
+func (a *App) flowPRBody(f *config.Flow) string {
+	var parts []string
+	if goal := strings.TrimSpace(f.Goal); goal != "" {
+		parts = append(parts, "## Goal\n\n"+truncateRunes(goal, 1500))
+	}
+	if summary := strings.TrimSpace(taskSummary(f)); summary != "" {
+		parts = append(parts, "## Tasks\n\n"+summary)
+	}
+	if report := strings.TrimSpace(a.flowReport(f, flowTest)); report != "" {
+		parts = append(parts, "## Verification\n\n"+truncateRunes(report, 1000))
+	}
+	if report := strings.TrimSpace(a.flowReport(f, flowReview)); report != "" {
+		parts = append(parts, "## Review\n\n"+truncateRunes(report, 1000))
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func (a *App) renderFlowDelivery(p components.Palette, f *config.Flow, state string) {

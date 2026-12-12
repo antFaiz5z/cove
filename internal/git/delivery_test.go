@@ -134,4 +134,30 @@ func TestDeliverySkippedChecksAndConflicts(t *testing.T) {
 	if _, err := d.status(pr); err == nil {
 		t.Fatal("expected conflict error for DIRTY PR mergeStateStatus")
 	}
+
+	ctx := t.Context()
+	root := initSyntheticRepo(t)
+	bare := t.TempDir()
+	_, _ = runGit(ctx, bare, "init", "--bare")
+	_, _ = runGit(ctx, root, "remote", "add", "origin", bare)
+	_, _ = runGit(ctx, root, "switch", "-c", "task/body-check")
+	d2 := Delivery{Repo: "example/sample", Tree: Checkout{root, "task/body-check"}, Base: "main", SHA: HeadSHA(ctx, root), Title: "Sample", Body: "## Summary\nAll good"}
+	var gotBody string
+	d2.gh = func(ctx context.Context, args ...string) (string, error) {
+		if args[1] == "list" {
+			return "[]", nil
+		}
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--body" {
+				gotBody = args[i+1]
+			}
+		}
+		return "https://github.com/example/sample/pull/7", nil
+	}
+	if err := d2.publishBranch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if gotBody != "## Summary\nAll good" {
+		t.Fatalf("expected PR body to be forwarded, got %q", gotBody)
+	}
 }

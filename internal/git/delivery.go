@@ -13,10 +13,10 @@ import (
 
 // Delivery is a snapshot of what the user authorized on the confirmation screen.
 type Delivery struct {
-	Root, Repo, Base, SHA, Previous, Title string
-	Tree                                   Checkout
-	Number                                 int
-	gh                                     func(context.Context, ...string) (string, error)
+	Root, Repo, Base, SHA, Previous, Title, Body string
+	Tree                                         Checkout
+	Number                                       int
+	gh                                           func(context.Context, ...string) (string, error)
 }
 
 type pullStatus struct {
@@ -169,7 +169,7 @@ func (d *Delivery) publishBranch(ctx context.Context) error {
 	if d.Number != 0 {
 		return nil
 	}
-	link, err := d.gh(ctx, "pr", "create", "--base", d.Base, "--head", d.Tree.Branch, "--title", d.Title, "--body", "")
+	link, err := d.gh(ctx, "pr", "create", "--base", d.Base, "--head", d.Tree.Branch, "--title", d.Title, "--body", d.Body)
 	if err != nil {
 		return err
 	}
