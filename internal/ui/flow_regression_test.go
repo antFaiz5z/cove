@@ -1014,3 +1014,152 @@ func TestFlowConsoleConversationAutoScrollsToLatest(t *testing.T) {
 		t.Fatalf("newly appended message did not auto-scroll into view: rect=%+v", newestRect)
 	}
 }
+
+func TestFlowSplitPaneKeyScopingAndThemes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		themeMode int
+	}{
+		{"light", 1},
+		{"dark", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			a.ThemeMode = tc.themeMode
+			defer a.Close()
+			tt := ui.NewTester(a.View, 1320, 840)
+			tt.SetLocale("en")
+
+			repo := Repo{ID: "repo-split", Name: "sample", Path: t.TempDir(), BaseBranch: "main", Branches: []string{"main"}}
+			a.Repos = []Repo{repo}
+			a.EnabledAgents[ProviderCodex] = true
+			a.EnabledAgents[ProviderClaude] = true
+
+			role := config.AgentRole{Provider: "codex"}
+			f := a.newFlow(repo, "Split pane isolation check", [4]config.AgentRole{role, role, role, role})
+			f.Tasks = []config.FlowTask{
+				{ID: "ui", Title: "Frontend slice", Role: role, Step: config.FlowStep{Hold: "paused"}},
+				{ID: "api", Title: "Backend slice", Role: role, Step: config.FlowStep{Running: true}},
+			}
+			leadTh := &Thread{
+				ID:       "th-lead-split",
+				RepoID:   repo.ID,
+				Title:    "Coordinator thread",
+				Provider: ProviderCodex,
+				Status:   StatusReady,
+				Messages: []*Message{{ID: "m-lead-1", Text: "Plan ready"}},
+			}
+			a.Threads = append(a.Threads, leadTh)
+			f.Steps[flowPlan] = config.FlowStep{ThreadID: leadTh.ID, Done: true}
+
+			// Open the same coordinator thread in two side-by-side split panes.
+			a.openThreadInPane(a.focusedPane(), leadTh.ID)
+			a.ToggleSplit()
+			if len(a.Panes) < 2 {
+				t.Fatalf("expected 2 split panes, got %d", len(a.Panes))
+			}
+			p0, p1 := a.Panes[0], a.Panes[1]
+			a.openThreadInPane(p1, leadTh.ID)
+			tab0, tab1 := p0.currentTab(), p1.currentTab()
+			if tab0 == nil || tab1 == nil {
+				t.Fatal("expected active tabs in both split panes")
+			}
+
+			// 1. Merge confirm button must be scoped per pane/tab, not shared globally.
+			f.Tasks[0].Step = config.FlowStep{Done: true}
+			f.Tasks[1].Step = config.FlowStep{Done: true}
+			f.Steps[flowTest].Done = true
+			f.Steps[flowReview].Done = true
+			f.State, f.Phase = "merge", "review"
+			f.Reviewed = "abc12345"
+			a.Sync()
+			tt.Frame()
+
+			mergeLabel := a.t("flow.localMerge") + " · " + f.Base
+			if err := tt.Click(mergeLabel); err != nil {
+				t.Fatalf("click local merge in split pane: %v", err)
+			}
+			tt.Frame()
+			if a.isConfirmArmed("merge-" + f.ID) {
+				t.Fatal("merge confirm key is not scoped by pane/tab")
+			}
+			scope0 := p0.ID + "-" + tab0.ID + "-flow-" + f.ID
+			scope1 := p1.ID + "-" + tab1.ID + "-flow-" + f.ID
+			armed0 := a.isConfirmArmed(scope0 + "-merge-" + f.ID)
+			armed1 := a.isConfirmArmed(scope1 + "-merge-" + f.ID)
+			if armed0 == armed1 {
+				t.Fatalf("expected exactly one split pane merge confirm armed, got pane0=%v pane1=%v", armed0, armed1)
+			}
+
+			// 2. Build state with a held worker: reassign picker must be scoped per pane/tab.
+			apiTh := &Thread{ID: "th-api-split", RepoID: repo.ID, Title: "Backend worker", Provider: ProviderCodex, Status: StatusRunning}
+			a.Threads = append(a.Threads, apiTh)
+			f.Steps[flowTest].Done = false
+			f.Steps[flowReview].Done = false
+			f.Tasks[0].Step = config.FlowStep{Hold: "paused"}
+			f.Tasks[1].Step = config.FlowStep{Running: true, ThreadID: apiTh.ID}
+			f.State, f.Phase = "build", "build"
+			a.flowTransition(f)
+			tt.Frame()
+			if err := tt.Click(a.t("flow.reassign")); err != nil {
+				t.Fatalf("click reassign picker in split pane: %v", err)
+			}
+			tt.Frame()
+			slug := stepSlug(f, firstTask)
+			if a.flowPickerOpen("reassign-" + slug + "-hold").Peek() {
+				t.Fatal("held worker reassign picker key is not scoped by pane/tab")
+			}
+			open0 := a.flowPickerOpen("reassign-" + scope0 + "-" + slug + "-hold").Peek()
+			open1 := a.flowPickerOpen("reassign-" + scope1 + "-" + slug + "-hold").Peek()
+			if open0 == open1 {
+				t.Fatalf("expected exactly one split pane reassign picker open, got pane0=%v pane1=%v", open0, open1)
+			}
+			a.closeFlowPickers()
+
+			// 3. Blank tabs in team mode across both split panes: custom team role editor
+			// must scope provider/model pickers by pane.ID and tab.ID.
+			b0 := a.openBlankTab(p0)
+			b1 := a.openBlankTab(p1)
+			a.Sync()
+			tt.Frame()
+			if err := tt.Click(a.t("team.custom")); err != nil {
+				t.Fatalf("open custom team setup: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("flow.roles")); err != nil {
+				t.Fatalf("open team role library: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(a.t("flow.newRole")); err != nil {
+				t.Fatalf("open team new role form: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(modelLabelFor(Provider(a.defaultRole().Provider))); err != nil {
+				t.Fatalf("open role provider picker in team modal: %v", err)
+			}
+			tt.Frame()
+			if a.flowPickerOpen("role-provider").Peek() {
+				t.Fatal("team modal role-provider picker collided with global role-provider key")
+			}
+			teamKey0 := "team-" + p0.ID + "-" + b0.ID + "-role-provider"
+			teamKey1 := "team-" + p1.ID + "-" + b1.ID + "-role-provider"
+			if !a.flowPickerOpen(teamKey0).Peek() && !a.flowPickerOpen(teamKey1).Peek() {
+				t.Fatalf("expected pane/tab scoped team role-provider picker open (%q or %q)", teamKey0, teamKey1)
+			}
+			a.closeFlowPickers()
+
+			// 4. Smoke-render flow board, flow editor, flow detail console, and plan editor
+			// under both Light and Dark themes.
+			a.goFlow("center")
+			tt.Frame()
+			a.editFlow(nil, nil)
+			tt.Frame()
+			f.State, f.Phase = "confirm", "plan"
+			a.showFlow(f)
+			tt.Frame()
+			a.editPlan(f)
+			tt.Frame()
+		})
+	}
+}

@@ -154,35 +154,37 @@ func (a *App) savePlan(f *config.Flow) bool {
 }
 
 func (a *App) renderPlanEditor(p components.Palette, f *config.Flow) {
-	a.renderPlanRows(p, f)
-	a.renderPlanActions(p, f, func() { a.showFlow(f) })
+	scope := "plan-" + f.ID
+	a.renderPlanRows(p, f, scope)
+	a.renderPlanActions(p, f, scope, func() { a.showFlow(f) })
 }
 
-func (a *App) renderPlanDialog(p components.Palette, f *config.Flow, open *ui.Signal[bool]) {
+func (a *App) renderPlanDialog(p components.Palette, f *config.Flow, scope string, open *ui.Signal[bool]) {
+	planScope := scope + "-plan"
 	components.Modal(p, open, 590, a.t("flow.editPlan"), func() {
-		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(310)).Children(func() {
+		ui.ScrollView().Key(planScope+"-scroll").Style(s.Width(s.Fill), s.MaxHeight(310)).Children(func() {
 			ui.Dynamic(func() {
 				a.sig.flowRev.Get()
-				ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() { a.renderPlanRows(p, f) })
+				ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() { a.renderPlanRows(p, f, planScope) })
 			})
 		})
 		ui.Dynamic(func() {
 			a.sig.flowRev.Get()
-			a.renderPlanActions(p, f, func() { open.Set(false) })
+			a.renderPlanActions(p, f, planScope, func() { open.Set(false) })
 		})
 	})
 }
 
-func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
+func (a *App) renderPlanRows(p components.Palette, f *config.Flow, scope string) {
 	w := &a.flow
 	refresh := func() { bumpSig(a.sig.flowRev) }
-	ui.Text(f.Goal).Style(s.TextColor(p.Text), s.FontSize(16), s.Width(s.Fill))
+	ui.Text(f.Goal).Style(s.TextColor(p.Text), s.FontSize(16), s.LetterSpacing(components.TrackingHeading), s.Width(s.Fill))
 	ui.Text(a.t("flow.planHelp")).Style(s.TextColor(p.TextSecondary), s.FontSize(13), s.Width(s.Fill))
 	locked := preparedPrefix(f)
 	allLockedIntegrated := pausedPlan(f) && locked > 0 && !slices.ContainsFunc(f.Tasks[:locked], func(t config.FlowTask) bool { return !t.Integrated })
 	for i := range w.plan {
 		row := &w.plan[i]
-		key := "plan-" + row.id
+		key := scope + "-" + row.id
 		components.Card(p).Key(key).Style(s.Padding(14), s.Gap(10)).Children(func() {
 			if i < locked {
 				flowLabel(p, row.id+" · "+row.title.Peek())
@@ -233,14 +235,14 @@ func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
 	}
 }
 
-func (a *App) renderPlanActions(p components.Palette, f *config.Flow, done func()) {
+func (a *App) renderPlanActions(p components.Palette, f *config.Flow, scope string, done func()) {
 	w := &a.flow
 	refresh := func() { bumpSig(a.sig.flowRev) }
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		components.SecondaryButton(p, a.t("flow.addTask"), icons.plus).Key("plan-add").Disabled(len(w.plan) >= 12).OnClick(func() { a.addPlanTask(f); refresh() })
+		components.SecondaryButton(p, a.t("flow.addTask"), icons.plus).Key(scope + "-add").Disabled(len(w.plan) >= 12).OnClick(func() { a.addPlanTask(f); refresh() })
 		ui.Box().Style(s.Grow(1))
-		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key("plan-cancel").OnClick(func() { w.plan = nil; done() })
-		components.PrimaryButton(p, a.t("flow.savePlan"), icons.check).Key("plan-save").OnClick(func() {
+		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key(scope + "-cancel").OnClick(func() { w.plan = nil; done() })
+		components.PrimaryButton(p, a.t("flow.savePlan"), icons.check).Key(scope + "-save").OnClick(func() {
 			if a.savePlan(f) {
 				done()
 			}

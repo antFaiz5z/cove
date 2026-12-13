@@ -403,7 +403,7 @@ func (a *App) flowMatches(f *config.Flow, q string) bool {
 func (a *App) renderBoard(p components.Palette) {
 	w := &a.flow
 	ui.Row().Style(s.Padding(16, 20), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(208)).Children(func() { components.SearchInput(p, w.search, a.t("flow.search"), icons.search) })
+		ui.Box().Style(s.Width(208)).Children(func() { components.SearchInput(p, w.search, a.t("flow.search"), icons.search).Key("flow-search") })
 		ui.Dynamic(func() {
 			a.sig.flowRev.Get()
 			hasQuery := strings.TrimSpace(w.search.Get()) != ""

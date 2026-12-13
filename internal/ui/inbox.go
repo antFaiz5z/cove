@@ -232,7 +232,7 @@ func (a *App) renderInboxHeading(p components.Palette, counts *ui.Memo[inboxCoun
 			ui.Dynamic(func() {
 				current := a.flow.inboxCategory.Get()
 				title := a.t(inboxCategories[current].label)
-				ui.Text(title).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.Width(s.Fill))
+				ui.Text(title).Style(s.FontSize(18), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true), s.Width(s.Fill))
 				count := counts.Get()[current]
 				ui.Text(a.tf("inbox.count", map[string]any{"count": count})).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
 			})
@@ -316,7 +316,7 @@ func (a *App) renderInboxResults(p components.Palette, items []inboxItem, query 
 			components.SecondaryButton(p, a.t("inbox.showAll"), nil).OnClick(func() { a.flow.inboxCategory.Set(inboxAll) })
 			return
 		}
-		ui.Text(a.t("inbox.empty")).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+		ui.Text(a.t("inbox.empty")).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text))
 		ui.Text(a.t("inbox.hint")).Style(s.MaxWidth(440), s.FontSize(13), s.TextColor(p.TextSecondary), s.TextAlign(s.Center))
 		ui.Box().Style(s.Padding(8, 0, 0, 0)).Children(func() {
 			components.SecondaryButton(p, a.t("inbox.center"), icons.split).Key("inbox-center").OnClick(func() { a.goFlow("center") })

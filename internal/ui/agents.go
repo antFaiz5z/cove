@@ -74,7 +74,7 @@ func (a *App) renderAgents(p components.Palette) {
 					ui.Text(labels[lib.tab.Get()]).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
 				})
 				ui.Box().Style(s.Grow(1))
-				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).OnClick(func() { a.goFlow("") })
+				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("agents-workspace").OnClick(func() { a.goFlow("") })
 			})
 			ui.DynamicOn(lib.tab.Get, func(tab int) {
 				ui.ScrollView().Key("agents-page-"+strconv.Itoa(tab)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(32, 24), s.Align(s.Center)).Children(func() {
@@ -126,7 +126,7 @@ func agentHeading(p components.Palette, title, subtitle string, provider Provide
 			}
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text(title).Tooltip(title).Style(s.Width(s.Fill), s.FontSize(18), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
+			ui.Text(title).Tooltip(title).Style(s.Width(s.Fill), s.FontSize(18), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true))
 			agentCaption(p, subtitle)
 		})
 		actions()
@@ -256,7 +256,7 @@ func (a *App) renderAgentProfile(p components.Palette) {
 		ui.Row().Key("agent-role-"+role.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(role.Name).Style(s.FontSize(13), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			agentCaption(p, role.Model)
-			components.GhostButton(p, a.t("approval.edit"), icons.edit, p.TextSecondary, false).OnClick(func() { a.editRole(role) })
+			components.GhostButton(p, a.t("approval.edit"), icons.edit, p.TextSecondary, false).Key("agent-role-edit-" + role.ID).OnClick(func() { a.editRole(role) })
 		})
 	}
 	if !found {
@@ -422,7 +422,7 @@ func (a *App) renderTeamMembers(p components.Palette, f *config.Flow) {
 			renderProviderIcon(prov, 17, p)
 			ui.Text(name).Tooltip(modelLabelFor(prov)).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(13), s.TextColor(p.TextSecondary))
 			if th := a.threadByID(stepAt(f, i).ThreadID); th != nil {
-				components.GhostButton(p, a.t("flow.session"), icons.chevronR, p.TextSecondary, false).OnClick(func() { a.openFlowThread(th.ID) })
+				components.GhostButton(p, a.t("flow.session"), icons.chevronR, p.TextSecondary, false).Key("member-session-" + strconv.Itoa(i)).OnClick(func() { a.openFlowThread(th.ID) })
 			}
 		})
 		components.Divider(p)

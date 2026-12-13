@@ -114,7 +114,7 @@ func (a *App) renderMemberPicker(p components.Palette, f *config.Flow, c *flowCo
 		}
 		opts = append(opts, flowOption{fmt.Sprint(j), "@ " + name})
 	}
-	a.flowPickerLabeled(p, "target", fmt.Sprint(c.member.Get()), "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
+	a.flowPickerLabeled(p, c.scope+"-target", fmt.Sprint(c.member.Get()), "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
 }
 
 func flowOrder(f *config.Flow) []int {
@@ -223,7 +223,7 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 			if dir > 0 {
 				label, icon = a.t("flow.nextMember"), icons.chevronR
 			}
-			components.IconButton(p, label, icon, false).Key(fmt.Sprint("step-", dir)).Tooltip(label).OnClick(func() {
+			components.IconButton(p, label, icon, false).Key(fmt.Sprintf("%s-step-%d", panel.scope, dir)).Tooltip(label).OnClick(func() {
 				if len(order) == 0 {
 					return
 				}
@@ -232,7 +232,7 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 				panel.open.Set(true)
 			})
 		}
-		components.IconButton(p, a.t("flow.closeMember"), icons.closeX, false).Key("close-member").Tooltip(a.t("flow.closeMember")).OnClick(func() { panel.open.Set(false) })
+		components.IconButton(p, a.t("flow.closeMember"), icons.closeX, false).Key(panel.scope + "-close-member").Tooltip(a.t("flow.closeMember")).OnClick(func() { panel.open.Set(false) })
 	})
 	components.Divider(p)
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -325,7 +325,7 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 								if label == "" {
 									continue
 								}
-								ui.Row().Key(fmt.Sprintf("tool-%s-%d", msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Row().Key(fmt.Sprintf("%s-tool-%s-%d", slug, msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 									color := p.Success
 									if tool.Running {
 										color = p.Link
@@ -455,7 +455,7 @@ func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *fl
 				}
 				return false
 			})
-		area.Key("note-"+stepSlug(f, i)).Label(a.t("flow.message")).
+		area.Key(panel.scope+"-note-"+stepSlug(f, i)).Label(a.t("flow.message")).
 			Style(
 				s.Width(s.Fill), s.Padding(10, 12), s.FontSize(13),
 				s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted),
@@ -467,10 +467,10 @@ func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *fl
 			)
 	}
 	if lead {
-		components.IconButton(p, a.t("flow.sendLead"), icons.send, false).Key("send-lead").Tooltip(a.t("chat.send")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(send)
+		components.IconButton(p, a.t("flow.sendLead"), icons.send, false).Key(panel.scope + "-send-lead").Tooltip(a.t("chat.send")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(send)
 	} else {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			components.PrimaryButton(p, a.t("chat.send"), icons.send).Key("send-note").Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(send)
+			components.PrimaryButton(p, a.t("chat.send"), icons.send).Key(panel.scope + "-send-note").Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(send)
 		})
 	}
 }

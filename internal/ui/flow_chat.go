@@ -333,7 +333,7 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Icon(graphIcon).Style(s.FontSize(17), s.TextColor(p.Text))
-		ui.Text(title).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+		ui.Text(title).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text))
 		if library != nil {
 			ui.Box().Style(s.Grow(1))
 			components.SecondaryButton(p, a.t("flow.roles"), icons.plus).Key(key + "-library").OnClick(library)
@@ -341,7 +341,7 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 	})
 	rev := ui.NewSignal(0)
 	refresh := func() { bumpSig(rev) }
-	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(326)).Children(func() {
+	ui.ScrollView().Key(key+"-review-scroll").Style(s.Width(s.Fill), s.MaxHeight(326)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			if !d.custom {
 				ui.Text(truncateRunes(d.goal, 220)).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.TextSecondary))
@@ -506,7 +506,11 @@ func (t *chatTeam) active() bool {
 	return mode == "multi" || mode == "custom"
 }
 
-func (a *App) renderTeamSubmit(p components.Palette, tab *ChatTab, th *Thread, input *ui.Signal[string], submit func()) {
+func (a *App) renderTeamSubmit(p components.Palette, pane *ChatPane, tab *ChatTab, th *Thread, input *ui.Signal[string], submit func()) {
+	scope := tab.ID
+	if pane != nil {
+		scope = pane.ID + "-" + tab.ID
+	}
 	var tester *config.AgentRole
 	workers := tab.team.workers
 	if th != nil {
@@ -540,7 +544,7 @@ func (a *App) renderTeamSubmit(p components.Palette, tab *ChatTab, th *Thread, i
 				continue
 			}
 			tip := joinNotificationParts(roleSlotLabel(i, role), providerDisplayName(Provider(role.Provider)))
-			ui.Box().Key(tab.ID + "-member-" + fmt.Sprint(i)).Tooltip(tip).Children(func() {
+			ui.Box().Key(scope + "-member-" + fmt.Sprint(i)).Tooltip(tip).Children(func() {
 				renderProviderIcon(Provider(role.Provider), 15, p)
 			})
 		}
@@ -552,6 +556,6 @@ func (a *App) renderTeamSubmit(p components.Palette, tab *ChatTab, th *Thread, i
 		} else {
 			ui.Box().Style(s.Grow(1))
 		}
-		components.PrimaryButton(p, a.t("team.preview"), icons.chevronR).Key("preview-" + tab.ID).Disabled(func() bool { return strings.TrimSpace(input.Get()) == "" }).OnClick(submit)
+		components.PrimaryButton(p, a.t("team.preview"), icons.chevronR).Key("preview-" + scope).Disabled(func() bool { return strings.TrimSpace(input.Get()) == "" }).OnClick(submit)
 	})
 }
