@@ -55,8 +55,7 @@ func (a *App) renderAgents(p components.Palette) {
 					toggle()
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Padding(14, 10, 8, 10), s.Align(s.Center)).Children(func() {
-					// Keep stretch=false so uneven CJK/Latin tab labels like "我的 Agent" never truncate.
-					components.Segmented(p, lib.tab, false, labels...)
+					components.Segmented(p, lib.tab, true, labels...)
 				})
 				ui.DynamicOn(lib.tab.Get, func(tab int) {
 					ui.ScrollView().Key("agents-nav-"+strconv.Itoa(tab)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 16, 10), s.Gap(3)).Children(func() {

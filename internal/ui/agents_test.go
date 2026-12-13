@@ -8,6 +8,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/config"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestAgentsNavigation(t *testing.T) {
@@ -95,7 +96,13 @@ func TestAgentsNavigation(t *testing.T) {
 			}
 			tt.Resize(880, 580)
 			shot("compact")
-			click(a.t("agents.mine"))
+			// Click the Agents segmented tab (disambiguating from the left rail's Agents button).
+			rolesRect, ok := tt.Find(a.t("flow.roles"))
+			if !ok {
+				t.Fatal("missing Roles tab")
+			}
+			tt.ClickAt(ui.Point{X: rolesRect.X - rolesRect.W/2, Y: rolesRect.Y + rolesRect.H/2})
+			tt.Frame()
 			click(a.t("chat.tuiNewSession"))
 			if a.flow.page != "" || a.activeTab().NewProvider != ProviderCodex || a.activeTab().NewModelID != "sample-model" {
 				t.Fatal("wrong new chat")
