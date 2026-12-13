@@ -41,8 +41,9 @@ type TeamWorker struct {
 }
 
 type FlowStep struct {
-	Help     string `json:"help,omitempty"`
-	Guidance string `json:"guidance,omitempty"`
+	RerunRole *AgentRole `json:"rerun_role,omitempty"`
+	Help      string     `json:"help,omitempty"`
+	Guidance  string     `json:"guidance,omitempty"`
 
 	ReportID string `json:"report_id,omitempty"`
 	Hold     string `json:"hold,omitempty"`

@@ -149,6 +149,7 @@ func (a *App) savedFlows() []config.Flow {
 		snapshot.Tasks = slices.Clone(f.Tasks)
 		snapshot.Workers = slices.Clone(f.Workers)
 		snapshot.Tester = copyTester(f.Tester)
+		snapshot.Steps[flowFix].RerunRole = copyTester(f.Steps[flowFix].RerunRole)
 		snapshot.PastThreads = slices.Clone(f.PastThreads)
 		snapshot.History = slices.Clone(f.History)
 		out = append(out, snapshot)
@@ -400,16 +401,25 @@ func (a *App) flowCheckout(f *config.Flow, i int) git.Checkout {
 
 func (a *App) flowPrompt(f *config.Flow, i int) string {
 	role := stepRole(f, i)
+	// A rerun uses the repair checkout and session lifecycle, but the original
+	// worker's scope and upstream reports, never the stale quality verdicts.
+	assignment := i
+	if i == flowFix && f.Steps[flowFix].RerunRole != nil {
+		assignment = ownerIndex(f, f.RepairOwner)
+		if assignment < 0 {
+			return ""
+		}
+	}
 	instruction := "task"
-	if i < firstTask {
-		instruction = flowSteps[i]
+	if assignment < firstTask {
+		instruction = flowSteps[assignment]
 	}
 	feedback := ""
 	if i == flowFix {
 		feedback = f.Feedback
 	}
 	parts := []string{a.t("flow.instruction." + instruction), role.Prompt, f.Goal, feedback}
-	if i >= firstTask {
+	if assignment >= firstTask {
 		parts[2] = a.t("flow.reference") + "\n" + f.Goal
 	}
 	if i == flowPlan && f.Phase == "assist" {
@@ -431,7 +441,7 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		flowFront: {flowPlan}, flowBack: {flowPlan},
 		flowReview: {flowTest}, flowFix: {flowTest, flowReview},
 	}
-	if i == flowTest || i == flowReview || i == flowFix {
+	if assignment == flowTest || assignment == flowReview || assignment == flowFix {
 		parts = append(parts, taskSummary(f))
 		if i == flowFix {
 			if verifyErr := a.flow.verifyErrors[f]; verifyErr != "" {
@@ -450,13 +460,13 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		dependencies[flowPlan] = []int{flowPlan}
 	}
 	var deps []int
-	if i >= firstTask {
+	if assignment >= firstTask {
 		// Include Phase 1 architecture/interface analysis (pinned via ReportID) without leaking split JSON.
 		if f.Steps[flowPlan].ReportID != "" {
 			deps = append(deps, flowPlan)
 		}
 		// The approved plan can differ from the original JSON in the planning session.
-		for _, id := range f.Tasks[i-firstTask].DependsOn {
+		for _, id := range f.Tasks[assignment-firstTask].DependsOn {
 			if j := ownerIndex(f, id); j >= 0 && !slices.Contains(deps, j) {
 				deps = append(deps, j)
 			}
@@ -464,7 +474,7 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	} else if i == flowTest {
 		deps = append(workerIndexes(f), flowFix)
 	} else {
-		deps = dependencies[i]
+		deps = dependencies[assignment]
 	}
 	if previous := stepAt(f, i).Previous; previous != "" {
 		parts = append(parts, a.t("flow.handoff"))
@@ -492,8 +502,8 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		}
 	}
 	// Keep the approved assignment last. A sibling's instructions are not this worker's scope.
-	if i >= firstTask {
-		parts = append(parts, a.t("flow.scope")+"\n"+stepTitle(a, f, i))
+	if assignment >= firstTask {
+		parts = append(parts, a.t("flow.scope")+"\n"+stepTitle(a, f, assignment))
 	}
 	if i == flowPlan {
 		parts = append(parts, a.coordinatorBrief(f))
@@ -616,6 +626,10 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 			a.flowFailure(f, errors.New(a.t("flow.agentRequired")))
 			return
 		}
+	}
+	if phase == "fix" && f.Phase != "fix" && f.Steps[flowFix].RerunRole != nil {
+		rememberFlowThread(f, f.Steps[flowFix].ThreadID)
+		f.Steps[flowFix] = config.FlowStep{}
 	}
 	if phase == "fix" && f.Phase == "verify" && f.Error != "" {
 		if a.flow.verifyErrors == nil {
@@ -749,7 +763,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 				}
 			}
 			if phase == "fix" {
-				if approvedHead != "" {
+				if approvedHead != "" || f.Steps[flowFix].RerunRole != nil {
 					for _, other := range a.Threads {
 						if other.WorktreePath == trees[0].Path && (other.RunHandle != nil || other.pendingApproval() != nil) {
 							a.flowFailure(f, errors.New(a.t("confirm.worktreeBusy")))

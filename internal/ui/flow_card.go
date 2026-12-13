@@ -296,6 +296,7 @@ func (a *App) renderInlineFlow(p components.Palette, pane *ChatPane, th *Thread,
 		c.pane = pane
 		c.editing = ui.NewSignal(false)
 		a.renderPlanDialog(p, f, c.editing)
+		a.renderFlowRerunDialog(p, c)
 		c.inspect = func(i int) { a.showFlowMember(f, i) }
 		ui.Column().Key(c.scope).Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 0), s.Gap(12)).Children(func() {
 			ui.Dynamic(func() {

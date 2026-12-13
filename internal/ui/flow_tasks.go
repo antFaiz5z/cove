@@ -90,6 +90,9 @@ func roleSlot(f *config.Flow, i int) *config.AgentRole {
 		return f.Tester
 	}
 	if i == flowFix {
+		if role := f.Steps[flowFix].RerunRole; role != nil && (f.Phase == "fix" || f.Phase == "checkpoint") {
+			return role
+		}
 		if j := ownerIndex(f, f.RepairOwner); j >= 0 {
 			i = j
 		}
@@ -403,7 +406,7 @@ func (a *App) requestRepair(f *config.Flow, owner string) {
 	if !repairable(f, owner) {
 		owner = ""
 	}
-	if owner != f.RepairOwner {
+	if owner != f.RepairOwner || f.Steps[flowFix].RerunRole != nil {
 		// Even two roles backed by the same model must not resume each other's session.
 		rememberFlowThread(f, f.Steps[flowFix].ThreadID)
 		f.Steps[flowFix] = config.FlowStep{}

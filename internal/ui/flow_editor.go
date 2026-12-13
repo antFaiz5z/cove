@@ -358,7 +358,11 @@ func (a *App) renderRolePickers(p components.Palette, roles *[4]config.AgentRole
 		for i := range f.Tasks {
 			task := &f.Tasks[i]
 			if !task.Step.Done || (f.Phase == "fix" && f.RepairOwner == task.ID) {
-				assignments = append(assignments, assignment{truncateRunes(task.ID+" · "+task.Title, 32), &task.Role, f})
+				slot := &task.Role
+				if f.Phase == "fix" && f.RepairOwner == task.ID {
+					slot = roleSlot(f, flowFix)
+				}
+				assignments = append(assignments, assignment{truncateRunes(task.ID+" · "+task.Title, 32), slot, f})
 			}
 		}
 	}

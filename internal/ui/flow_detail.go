@@ -468,6 +468,8 @@ func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowCo
 				components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 				if editableWorker(f, i) {
 					a.renderWorkerActions(p, f, i, k)
+				} else if panel.run == f && canRerunIntegrated(f, i) {
+					a.renderRerunButton(p, panel, i, "rerun-"+k, a.t("flow.rerun")+" · "+workerID(f, i))
 				}
 				if th != nil {
 					if !editableWorker(f, i) {

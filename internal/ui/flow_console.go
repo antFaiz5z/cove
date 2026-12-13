@@ -21,6 +21,7 @@ type convScrollState struct {
 }
 
 type flowConsole struct {
+	rerun                                               flowRerunDialog
 	run                                                 *config.Flow
 	zoom                                                *ui.Signal[float32]
 	editing                                             *ui.Signal[bool]
@@ -68,6 +69,7 @@ func (a *App) renderFlowConsole(p components.Palette, f *config.Flow) {
 		return
 	}
 	panel := newFlowConsole(f, a.flow.initialMember)
+	a.renderFlowRerunDialog(p, panel)
 	if f.Archived {
 		panel.view.Set(1)
 	}
@@ -244,7 +246,13 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 		color := flowStateColor(p, state)
 		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 	})
-	agentCaption(p, joinNotificationParts(modelLabelFor(Provider(role.Provider)), role.Model))
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		agentCaption(p, joinNotificationParts(modelLabelFor(Provider(role.Provider)), role.Model))
+		if canRerunIntegrated(f, i) {
+			ui.Box().Style(s.Grow(1))
+			a.renderRerunButton(p, panel, i, panel.scope+"-inspector-rerun", a.t("flow.rerun"))
+		}
+	})
 	if th != nil {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if th.Branch != "" {
