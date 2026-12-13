@@ -127,13 +127,13 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 				title = a.t("flow.newRole")
 			}
 			flowLabel(p, title)
-			a.roleFields(p, &form, refresh, library, update)
+			a.roleFields(p, key+"-", &form, refresh, library, update)
 		case "roles":
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				components.GhostButton(p, a.t("team.custom"), icons.arrowLeft, p.TextSecondary, false).OnClick(back)
+				components.GhostButton(p, a.t("team.custom"), icons.arrowLeft, p.TextSecondary, false).Key(key + "-back").OnClick(back)
 				flowLabel(p, a.t("flow.roles"))
 				ui.Box().Style(s.Grow(1))
-				components.SecondaryButton(p, a.t("flow.newRole"), icons.plus).OnClick(func() { edit(a.defaultRole()) })
+				components.SecondaryButton(p, a.t("flow.newRole"), icons.plus).Key(key + "-new-role").OnClick(func() { edit(a.defaultRole()) })
 			})
 			components.SearchInput(p, query, a.t("team.findRole"), icons.search).Key(key + "-find").Label(a.t("team.findRole"))
 			ui.Dynamic(func() {

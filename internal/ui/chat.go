@@ -132,7 +132,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 									_ = a.sig.chatRev.Get()
 									_ = a.sig.locale.Get()
 									if a.coordinatorFlow(t.ID) != nil {
-										ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Padding(16)).Children(func() { a.renderInlineFlow(pal, p, t, nil, p.ID+"-"+tab.ID) })
+										ui.ScrollView().Key("empty-flow-scroll-"+p.ID+"-"+tab.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Padding(16)).Children(func() { a.renderInlineFlow(pal, p, t, nil, p.ID+"-"+tab.ID) })
 									} else {
 										a.renderEmptyThreadCanvas(pal, p, tab, t)
 									}
@@ -1439,7 +1439,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					_, effectiveMode, repo, base := resolveMode()
 					model := a.syncBlankAgent(tab)
 					if tab.team.active() {
-						a.renderTeamSubmit(pal, tab, nil, promptSig, submitChat)
+						a.renderTeamSubmit(pal, pane, tab, nil, promptSig, submitChat)
 						return
 					}
 
@@ -4226,7 +4226,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						prov, model, effort, mode := tab.composerAgent(t)
 						_, cliInstalled := a.isCLIInstalled(prov)
 						if t.Team != nil {
-							a.renderTeamSubmit(pal, tab, t, composerSig, submitChat)
+							a.renderTeamSubmit(pal, pane, tab, t, composerSig, submitChat)
 							return
 						}
 						if !cliInstalled {

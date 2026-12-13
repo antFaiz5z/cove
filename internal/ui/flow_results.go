@@ -189,7 +189,7 @@ func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string)
 			return
 		}
 		if res.err != nil {
-			ui.Text(res.err.Error()).Style(s.Width(s.Fill), s.TextColor(p.Danger))
+			ui.Text(res.err.Error()).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
 			return
 		}
 		if len(res.files) == 0 {

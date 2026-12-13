@@ -69,8 +69,8 @@ func (a *App) closeRoleEditor() {
 
 const roleAgentWidth = 304
 
-func (a *App) renderRoleAgentOption(p components.Palette, opt modelOption, selected bool, pick func(Provider)) {
-	row := ui.ButtonBase().Key("role-provider-"+string(opt.Provider)).Label(opt.Label).Style(
+func (a *App) renderRoleAgentOption(p components.Palette, scope string, opt modelOption, selected bool, pick func(Provider)) {
+	row := ui.ButtonBase().Key(scope+"role-provider-"+string(opt.Provider)).Label(opt.Label).Style(
 		s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Align(s.Center), s.Gap(10), s.Radius(8),
 		s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceHover)),
 		components.HoverTransition,
@@ -92,11 +92,12 @@ func (a *App) renderRoleAgentOption(p components.Palette, opt modelOption, selec
 	})
 }
 
-func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh func()) {
+func (a *App) renderRoleAgentPicker(p components.Palette, scope string, w *roleForm, refresh func()) {
 	current := Provider(w.role.Provider)
-	open := a.flowPickerOpen("role-provider")
+	pickerKey := scope + "role-provider"
+	open := a.flowPickerOpen(pickerKey)
 	label := modelLabelFor(current)
-	trigger := ui.ButtonBase().Key("role-provider").Label(label).Style(
+	trigger := ui.ButtonBase().Key(pickerKey).Label(label).Style(
 		s.Width(roleAgentWidth), s.Height(38), s.Padding(0, 12), s.Gap(10), s.Align(s.Center),
 		s.Radius(components.RadiusControl),
 		s.Background(func() s.Color {
@@ -140,19 +141,19 @@ func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh f
 	}
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		query := ui.NewSignal("")
-		panel.Key("role-provider-options").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
-			components.SearchInput(p, query, a.t("flow.findAgent"), icons.search).Key("role-provider-search").AutoFocus()
+		panel.Key(pickerKey+"-options").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
+			components.SearchInput(p, query, a.t("flow.findAgent"), icons.search).Key(pickerKey + "-search").AutoFocus()
 			ui.Dynamic(func() {
 				q := strings.ToLower(strings.TrimSpace(query.Get()))
 				// Start each filtered result set at the top, even after scrolling the full list.
-				ui.ScrollView().Key("role-provider-list-"+q).Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
+				ui.ScrollView().Key(pickerKey+"-list-"+q).Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
 					count := 0
 					for _, opt := range availableModels {
 						if !strings.Contains(strings.ToLower(opt.Label+" "+opt.CLI), q) {
 							continue
 						}
 						count++
-						a.renderRoleAgentOption(p, opt, opt.Provider == current, pick)
+						a.renderRoleAgentOption(p, scope, opt, opt.Provider == current, pick)
 					}
 					if count == 0 {
 						ui.Text(a.t("flow.noAgents")).Style(s.Padding(12), s.FontSize(13), s.TextColor(p.TextMuted))
@@ -164,7 +165,7 @@ func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh f
 }
 
 func (a *App) renderRoleEditor(p components.Palette) {
-	a.roleFields(p, &a.flow.roleForm, func() { bumpSig(a.sig.flowRev) }, a.closeRoleEditor, func(r config.AgentRole) {
+	a.roleFields(p, "", &a.flow.roleForm, func() { bumpSig(a.sig.flowRev) }, a.closeRoleEditor, func(r config.AgentRole) {
 		if !a.flow.inlineRole {
 			a.flow.library.roleID = r.ID
 			a.flow.library.provider = Provider(r.Provider)
@@ -173,7 +174,7 @@ func (a *App) renderRoleEditor(p components.Palette) {
 	})
 }
 
-func (a *App) roleFields(p components.Palette, w *roleForm, refresh, cancel func(), saved func(config.AgentRole)) {
+func (a *App) roleFields(p components.Palette, scope string, w *roleForm, refresh, cancel func(), saved func(config.AgentRole)) {
 	field := func(label string, content func(), width s.Attr) {
 		ui.Column().Style(width, s.MinWidth(0), s.Gap(8)).Children(func() {
 			flowLabel(p, a.t(label))
@@ -181,20 +182,20 @@ func (a *App) roleFields(p components.Palette, w *roleForm, refresh, cancel func
 		})
 	}
 	field("flow.name", func() {
-		components.TextField(p, "flow-name", w.name, a.t("flow.roleExample")).Label(a.t("flow.roleExample")).Style(s.Height(38))
+		components.TextField(p, scope+"flow-name", w.name, a.t("flow.roleExample")).Label(a.t("flow.roleExample")).Style(s.Height(38))
 	}, s.Width(s.Fill))
 	ui.Row().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
-		field("newWorktree.agentLabel", func() { a.renderRoleAgentPicker(p, w, refresh) }, s.Width(roleAgentWidth))
+		field("newWorktree.agentLabel", func() { a.renderRoleAgentPicker(p, scope, w, refresh) }, s.Width(roleAgentWidth))
 		field("model.pickerTitle", func() {
-			a.renderRoleModel(p, w)
+			a.renderRoleModel(p, scope, w)
 		}, s.Grow(1))
 	})
 	field("flow.prompt", func() {
-		flowTextArea(p, "flow-prompt", w.prompt, a.t("flow.promptHint"))
+		flowTextArea(p, scope+"flow-prompt", w.prompt, a.t("flow.promptHint"))
 	}, s.Width(s.Fill))
 	ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-		components.SecondaryButton(p, a.t("rename.cancel"), nil).OnClick(cancel)
-		components.PrimaryButton(p, a.t("flow.saveRole"), icons.check).Key("save-role").OnClick(func() {
+		components.SecondaryButton(p, a.t("rename.cancel"), nil).Key(scope + "cancel-role").OnClick(cancel)
+		components.PrimaryButton(p, a.t("flow.saveRole"), icons.check).Key(scope + "save-role").OnClick(func() {
 			r := w.role
 			r.Name = strings.TrimSpace(w.name.Peek())
 			r.Model = strings.TrimSpace(w.model.Peek())
@@ -357,15 +358,19 @@ func (a *App) renderRolePickers(p components.Palette, roles *[4]config.AgentRole
 			}
 		}
 	}
+	prefix := "draft"
+	if f != nil && f.ID != "" {
+		prefix = f.ID
+	}
 	for i, item := range assignments {
 		slot := item.role
-		ui.Row().Key(fmt.Sprint("slot-", i)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(9)).Children(func() {
+		ui.Row().Key(fmt.Sprintf("%s-slot-%d", prefix, i)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(9)).Children(func() {
 			if slot.Provider != "" {
 				renderProviderIcon(Provider(slot.Provider), 16, p)
 			}
 			flowLabel(p, item.label)
 			ui.Box().Style(s.Grow(1))
-			a.pickWorkerRole(p, fmt.Sprint("assign-", i), slot, item.team, func() {
+			a.pickWorkerRole(p, fmt.Sprintf("%s-assign-%d", prefix, i), slot, item.team, func() {
 				if f == nil || f == &a.flow.draft {
 					return
 				}
@@ -447,7 +452,7 @@ func (a *App) renderFlowEditor(p components.Palette) {
 	}
 	ui.Text(hint).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Width(s.Fill))
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).OnClick(func() { a.goFlow("center") })
+		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key("flow-editor-cancel").OnClick(func() { a.goFlow("center") })
 		ui.Box().Style(s.Grow(1))
 		for _, item := range []struct{ key, state string }{{"saveDraft", "draft"}, {"later", "pending"}, {"manual", "manual"}, {"planFirst", "plan"}, {"launch", "build"}} {
 			if item.state == "plan" && len(d.Tasks) > 0 {
@@ -539,9 +544,10 @@ func (a *App) submitFlow(state string) {
 	a.startFlow(f, state)
 }
 
-func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
+func (a *App) renderRoleModel(p components.Palette, scope string, w *roleForm) {
 	provider := Provider(w.role.Provider)
-	open := a.flowPickerOpen("role-model")
+	pickerKey := scope + "role-model"
+	open := a.flowPickerOpen(pickerKey)
 	ui.Dynamic(func() {
 		a.sig.settingsRev.Get()
 		choices := a.modelsForProvider(provider)
@@ -555,7 +561,7 @@ func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 				label = ch.Label
 			}
 		}
-		trigger := ui.ButtonBase().Key("role-model").Label(label).Tooltip(label).Style(
+		trigger := ui.ButtonBase().Key(pickerKey).Label(label).Tooltip(label).Style(
 			s.Width(s.Fill), s.Height(38), s.Padding(0, 12), s.Align(s.Center), s.Gap(8),
 			s.Background(func() s.Color {
 				if open.Get() {
@@ -589,16 +595,16 @@ func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 			)
 		})
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
-			panel.Key("role-model-menu").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
+			panel.Key(pickerKey+"-menu").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
 				pick := func(id string) { open.Set(false); w.model.Set(id) }
-				a.renderCustomModelRow(p, "role-model-", pick)
-				ui.ScrollView().Key("role-model-scroll").Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
+				a.renderCustomModelRow(p, pickerKey+"-", pick)
+				ui.ScrollView().Key(pickerKey+"-scroll").Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
 					row := func(id, name string) {
 						var icon *ui.SVG
 						if current == id {
 							icon = icons.check
 						}
-						components.MenuItem(p, "role-model-"+id, icon, name, "", nil).OnClick(func() { pick(id) })
+						components.MenuItem(p, pickerKey+"-"+id, icon, name, "", nil).OnClick(func() { pick(id) })
 					}
 					row("", a.t("model.default"))
 					ids := map[string]bool{"": true}

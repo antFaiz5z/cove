@@ -277,7 +277,9 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			if state == "integrate" && len(f.Tasks) > 0 {
 				label = a.t("flow.continue")
 			}
-			a.flowConfirmPrimary(p, "integrate-"+f.ID, label, func() { a.integrateFlow(f) })
+			// Scope confirm and worker-action keys per pane/tab/flow so split panes
+			// displaying the same flow never share armed confirmation or picker state.
+			a.flowConfirmPrimary(p, scope+"-integrate-"+f.ID, label, func() { a.integrateFlow(f) })
 		case "delivering":
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Spinner().Label(a.t("flow.delivering")).Style(s.Width(13), s.Height(13), s.TextColor(p.Link))
@@ -290,7 +292,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 				action("requestFix", fix)
 			}
 			if state == "ciPass" {
-				a.flowConfirmPrimary(p, "merge-pr-"+f.ID, a.t("flow.mergePR"), func() { a.deliverFlow(f, "mergePR") })
+				a.flowConfirmPrimary(p, scope+"-merge-pr-"+f.ID, a.t("flow.mergePR"), func() { a.deliverFlow(f, "mergePR") })
 			}
 			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			return
@@ -298,7 +300,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			retest()
 			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			ui.Box().Style(s.Grow(1))
-			a.flowConfirmPrimary(p, "merge-"+f.ID, a.t("flow.localMerge")+" · "+f.Base, func() { a.mergeFlow(f) })
+			a.flowConfirmPrimary(p, scope+"-merge-"+f.ID, a.t("flow.localMerge")+" · "+f.Base, func() { a.mergeFlow(f) })
 		case "checking":
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Spinner().Label(a.t("flow.checking")).Style(s.Width(13), s.Height(13), s.TextColor(p.Link))
@@ -306,14 +308,14 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			})
 			return
 		case "verify":
-			a.flowConfirmPrimary(p, "check-"+f.ID, a.t("flow.verify"), func() { a.verifyFlow(f) })
+			a.flowConfirmPrimary(p, scope+"-check-"+f.ID, a.t("flow.verify"), func() { a.verifyFlow(f) })
 		case "accept", "revise":
 			// An unavailable test environment can recover without a code change.
 			if state == "revise" && f.Phase == "test" && f.RepairOwner == "" {
 				retest()
 			}
 			if f.Phase == "verify" {
-				a.flowConfirmPrimary(p, "check-"+f.ID, a.t("flow.verify"), func() { f.State = "verify"; a.verifyFlow(f) })
+				a.flowConfirmPrimary(p, scope+"-check-"+f.ID, a.t("flow.verify"), func() { f.State = "verify"; a.verifyFlow(f) })
 			}
 			if state == "accept" && panel.request.Get() {
 				ui.Box().Style(s.Grow(1))
@@ -359,7 +361,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			if state == "build" {
 				for _, i := range readyWorkers(f) {
 					if stepAt(f, i).Hold != "" {
-						a.renderWorkerActions(p, f, i, stepSlug(f, i)+"-hold")
+						a.renderWorkerActions(p, f, i, scope+"-"+stepSlug(f, i)+"-hold")
 					}
 				}
 			}
@@ -367,7 +369,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 		if !panel.inline && panel.view.Get() == 0 && panel.open.Get() {
 			i := panel.member.Get()
 			if i >= 0 && i < firstTask+len(f.Tasks) && editableWorker(f, i) && stepAt(f, i).Hold == "" {
-				a.renderWorkerActions(p, f, i, stepSlug(f, i)+"-active")
+				a.renderWorkerActions(p, f, i, scope+"-"+stepSlug(f, i)+"-active")
 			}
 		}
 	})

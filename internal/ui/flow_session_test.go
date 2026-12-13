@@ -12,28 +12,36 @@ import (
 )
 
 func TestTeamHostRejectsDirectMessages(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	a, tt := newHeadlessApp(false, "en")
-	defer a.Close()
-	r := make(flowRunner, 5)
-	a.Runner = r
-	th := &Thread{ID: "sample-host", Title: "sample", Workspace: WorkspaceQuick, Provider: ProviderCodex, Team: &config.ChatTeam{RepoID: "sample", Base: "main"}, Status: StatusReady}
-	a.Threads = append(a.Threads, th)
-	a.openThreadInPane(a.focusedPane(), th.ID)
-	tt.Frame()
-	ad := &desktopRemoteAdapter{app: a}
-	_, err := ad.SendMessage(t.Context(), th.ID, core.SendMessageInput{Text: "@Claude frontend @Codex backend"})
-	if err == nil || err.Error() != a.t("team.desktopOnly") || len(th.Messages) != 0 {
-		t.Fatal("remote message bypassed team confirmation")
-	}
-	th.Messages = []*Message{{ID: "q", IsUser: true, Text: "sample"}, {ID: "a", Text: "answer"}}
-	pane := a.focusedPane()
-	tab := a.activeTab()
-	tab.ComposerInput = "draft"
-	a.retryLastPrompt(pane, tab, th)
-	a.dispatchQueuedMessage(tab, th, QueuedMessage{Text: "queued"})
-	if len(th.Messages) != 2 || tab.ComposerInput != "draft" || len(r) != 0 {
-		t.Fatal("direct dispatch bypassed team confirmation")
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			a, tt := newHeadlessApp(dark, "en")
+			defer a.Close()
+			r := make(flowRunner, 5)
+			a.Runner = r
+			th := &Thread{ID: "sample-host", Title: "sample", Workspace: WorkspaceQuick, Provider: ProviderCodex, Team: &config.ChatTeam{RepoID: "sample", Base: "main"}, Status: StatusReady}
+			a.Threads = append(a.Threads, th)
+			a.openThreadInPane(a.focusedPane(), th.ID)
+			tt.Frame()
+			ad := &desktopRemoteAdapter{app: a}
+			_, err := ad.SendMessage(t.Context(), th.ID, core.SendMessageInput{Text: "@Claude frontend @Codex backend"})
+			if err == nil || err.Error() != a.t("team.desktopOnly") || len(th.Messages) != 0 {
+				t.Fatal("remote message bypassed team confirmation")
+			}
+			th.Messages = []*Message{{ID: "q", IsUser: true, Text: "sample"}, {ID: "a", Text: "answer"}}
+			pane := a.focusedPane()
+			tab := a.activeTab()
+			tab.ComposerInput = "draft"
+			a.retryLastPrompt(pane, tab, th)
+			a.dispatchQueuedMessage(tab, th, QueuedMessage{Text: "queued"})
+			if len(th.Messages) != 2 || tab.ComposerInput != "draft" || len(r) != 0 {
+				t.Fatal("direct dispatch bypassed team confirmation")
+			}
+		})
 	}
 }
 
