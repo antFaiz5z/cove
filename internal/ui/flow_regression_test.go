@@ -382,7 +382,7 @@ func TestFlowParsingVerdictQuotaAndDedupEvents(t *testing.T) {
 
 	// 2. finishQuality handles markdown-wrapped verdict and prose mentioning COVE_PASS.
 	f.State, f.Phase = "review", "review"
-	a.finishQuality(f, flowReview, "Verified that parser handles COVE_PASS correctly.\n**COVE_PASS**")
+	a.finishQuality(f, flowReview, &Message{Text: "Verified that parser handles COVE_PASS correctly.\n**COVE_PASS**"})
 	if f.State != "accept" {
 		t.Fatalf("expected accept for markdown-wrapped COVE_PASS, got state=%s err=%s", f.State, f.Error)
 	}
@@ -391,7 +391,7 @@ func TestFlowParsingVerdictQuotaAndDedupEvents(t *testing.T) {
 	fSolo := a.newFlow(a.Repos[0], "Solo worker revise", [4]config.AgentRole{role, role, role, role})
 	fSolo.Steps[flowFront].Skipped = true
 	fSolo.State, fSolo.Phase = "review", "review"
-	a.finishQuality(fSolo, flowReview, "Found bug\n`COVE_REVISE`")
+	a.finishQuality(fSolo, flowReview, &Message{Text: "Found bug\n`COVE_REVISE`"})
 	if fSolo.State != "revise" || fSolo.RepairOwner != "back" {
 		t.Fatalf("expected sole remaining worker 'back', got state=%s owner=%q", fSolo.State, fSolo.RepairOwner)
 	}

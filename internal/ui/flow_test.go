@@ -259,6 +259,7 @@ func TestFlowExecution(t *testing.T) {
 	if !strings.Contains(review.req.Prompt, "tests passed") {
 		t.Fatal("missing test results")
 	}
+	f.Repairs = 2 // Exercise the manual handoff after the automatic repair limit.
 	finish(review, "Add a sample check\nCOVE_REVISE three")
 	if f.State != "revise" || len(runner) > 0 {
 		t.Fatal("review did not wait for dispatch", f.State)
@@ -689,7 +690,7 @@ func TestFlowRepairBoundaries(t *testing.T) {
 	}
 	f.Tasks = tasks
 	f.Repairs = 2
-	a.finishQuality(f, flowReview, "broken\nCOVE_REVISE unit")
+	a.finishQuality(f, flowReview, &Message{Text: "broken\nCOVE_REVISE unit"})
 	if f.State != "revise" || stepRole(f, flowFix).Model != "model-1" {
 		t.Fatal("third repair should require a decision", f.State)
 	}

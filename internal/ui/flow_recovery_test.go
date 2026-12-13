@@ -132,7 +132,7 @@ func TestFlowRecoveryVerdict(t *testing.T) {
 		"COVE_REVISE front unknown":                                        "failed",
 	} {
 		f.State = "review"
-		a.finishQuality(f, flowReview, reply)
+		a.finishQuality(f, flowReview, &Message{Text: reply})
 		if f.State != want || f.RepairOwner != "" {
 			t.Errorf("unexpected %s %q for %q", f.State, f.RepairOwner, reply)
 		}

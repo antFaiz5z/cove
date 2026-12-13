@@ -18,6 +18,8 @@ func flowToolAllowed(mode, name string) bool {
 	switch mode {
 	case "split":
 		return name == "dispatch_tasks"
+	case "quality":
+		return name == "submit_result"
 	case "worker":
 		return name == "report_progress" || name == "request_help"
 	case "assist":
@@ -27,6 +29,9 @@ func flowToolAllowed(mode, name string) bool {
 }
 
 func flowToolList(mode string) []map[string]any {
+	if mode == "quality" {
+		return []map[string]any{flowResultTool()}
+	}
 	var tools []map[string]any
 	for _, item := range []struct{ name, description string }{
 		{"dispatch_tasks", "Submit a complete assignment graph to Cove for human approval. Never starts workers directly."},
@@ -57,7 +62,7 @@ func (req *RunRequest) openFlowTools(emit func(Event)) (func(), error) {
 	if mode == "" {
 		return func() {}, nil
 	}
-	if len(flowToolList(mode)) == 0 || req.Coordinator != (mode != "worker") {
+	if len(flowToolList(mode)) == 0 || req.Coordinator != (mode == "split" || mode == "assist") {
 		return nil, fmt.Errorf("invalid orchestration tool scope")
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -149,6 +154,10 @@ func (req *RunRequest) openFlowTools(emit func(Event)) (func(), error) {
 }
 
 func validFlowArguments(mode string, args json.RawMessage) bool {
+	if mode == "quality" {
+		_, ok := ParseFlowResult(args)
+		return ok
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(args, &fields) != nil || len(fields) != 1 {
 		return false

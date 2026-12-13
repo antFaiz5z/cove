@@ -208,6 +208,9 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 	root, base, setup := repo.Path, f.Base, a.RunSetupScript
 	continuation, diverged := f.ContinueSHA, a.t("team.diverged")
 	baseSHA := f.BaseSHA
+	// Pin the checkout separately from permission to commit. A retry after a
+	// failed preflight must recheck the same revision before handing it to a worker.
+	checkFix := phase == "fix" && (f.Reviewed != "" || approvedHead != "")
 	// Check the integration tree only before initial delegation. Later waves
 	// intentionally descend from the integrated commits of earlier workers.
 	firstWave := phase == "build" && len(f.Tasks) > 0 && !slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Integrated })
@@ -285,7 +288,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 			}
 			ready[i] = true
 		}
-		if err == nil && (phase == "test" || phase == "review" || approvedHead != "") {
+		if err == nil && (phase == "test" || phase == "review" || checkFix) {
 			rev, err = trees[0].CleanHead(ctx)
 		}
 		var reviewedFiles *int
@@ -322,7 +325,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 				}
 			}
 			if phase == "fix" {
-				if approvedHead != "" || f.Steps[flowFix].RerunRole != nil {
+				if checkFix || f.Steps[flowFix].RerunRole != nil {
 					for _, other := range a.Threads {
 						if other.WorktreePath == trees[0].Path && (other.RunHandle != nil || other.pendingApproval() != nil) {
 							a.flowFailure(f, errors.New(a.t("confirm.worktreeBusy")))
@@ -330,7 +333,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 						}
 					}
 				}
-				if approvedHead != "" && (rev != approvedHead || rev != f.Reviewed) {
+				if checkFix && (rev != f.Reviewed || approvedHead != "" && rev != approvedHead) {
 					a.flowFailure(f, errors.New(a.t("flow.changed")))
 					return
 				}
@@ -464,9 +467,7 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				return
 			}
 			if i == flowTest || i == flowReview {
-				// Later manual replies must not replace the report used for acceptance.
-				step.ReportID = m.ID
-				a.finishQuality(f, i, m.Text)
+				a.finishQuality(f, i, m)
 				return
 			}
 			if i == flowPlan && f.Phase == "split" {

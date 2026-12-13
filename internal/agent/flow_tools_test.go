@@ -10,8 +10,8 @@ import (
 
 func TestFlowToolTransport(t *testing.T) {
 	events := make(chan Event, 5)
-	for _, mode := range []string{"worker", "split", "assist"} {
-		req := RunRequest{Provider: ProviderClaude, Coordinator: mode != "worker", FlowTools: mode}
+	for _, mode := range []string{"worker", "split", "assist", "quality"} {
+		req := RunRequest{Provider: ProviderClaude, Coordinator: mode == "split" || mode == "assist", FlowTools: mode}
 		closeTools, err := req.openFlowTools(func(ev Event) { events <- ev })
 		if err != nil {
 			t.Fatal(err)
@@ -34,14 +34,20 @@ func TestFlowToolTransport(t *testing.T) {
 			t.Fatal("handshake")
 		}
 		list := call("tools/list", "{}")
-		for _, name := range []string{"report_progress", "request_help", "dispatch_tasks", "revise_plan"} {
+		for _, name := range []string{"report_progress", "request_help", "dispatch_tasks", "revise_plan", "submit_result"} {
 			allowed := flowToolAllowed(mode, name)
+			if name == "submit_result" && allowed != (mode == "quality") {
+				t.Fatal(mode, name)
+			}
 			if strings.Contains(list, name) != allowed {
 				t.Fatal(mode, list)
 			}
 			args := `{"message":"Example"}`
 			if name == "dispatch_tasks" || name == "revise_plan" {
 				args = `{"tasks":[{"id":"docs","role":"worker-1","title":"Write docs","depends_on":[]}]}`
+			}
+			if name == "submit_result" {
+				args = `{"verdict":"needs_revision","summary":"Missing fixture","task_ids":["fixture"]}`
 			}
 			reply := call("tools/call", `{"name":"`+name+`","arguments":`+args+`}`)
 			if !allowed {
@@ -99,6 +105,22 @@ func TestFlowToolScope(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"message":" "}`, `{"message":"Example","recipient":"other"}`} {
 		if validFlowArguments("worker", json.RawMessage(raw)) {
 			t.Fatal(raw)
+		}
+	}
+}
+
+func TestFlowResultValidation(t *testing.T) {
+	for _, raw := range []string{
+		`{"verdict":"passed","summary":"ok","task_ids":["x"]}`,
+		`{"verdict":"passed","summary":" "}`,
+		`{"verdict":"needs_revision","summary":"missing","task_ids":["x","x"]}`,
+		`{"verdict":"unknown","summary":"ok"}`,
+		`{"verdict":"passed","summary":"ok","auto_commit":true}`,
+		`{"verdict":"blocked","verdict":"passed","summary":"ambiguous"}`,
+		`{"verdict":"needs_revision","summary":"update","task_ids":null}`,
+	} {
+		if validFlowArguments("quality", json.RawMessage(raw)) {
+			t.Errorf("accepted %s", raw)
 		}
 	}
 }

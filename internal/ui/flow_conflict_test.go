@@ -169,7 +169,12 @@ func TestFlowConflictRecovery(t *testing.T) {
 	review.emit(agent.Event{Kind: agent.EventText, Text: "Missing case\nCOVE_REVISE right"})
 	review.emit(agent.Event{Kind: agent.EventDone})
 	tt.Frame()
-	if _, ok := tt.Find("Retest and review"); ok || f.State != "revise" || f.RepairOwner != "right" {
+	repair := next()
+	if _, ok := tt.Find("Retest and review"); ok || f.State != "fix" || f.RepairOwner != "right" || repair.req.WorktreePath != target || !strings.Contains(repair.req.Prompt, "Missing case") {
 		t.Fatal("review findings must go through repair")
+	}
+	finish(repair)
+	if f.State != "checkpoint" || len(runner) != 0 {
+		t.Fatal("the previous resolution must not authorize this repair")
 	}
 }

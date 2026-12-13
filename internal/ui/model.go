@@ -324,7 +324,8 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
-	flowSplit          bool // Scheduler protocol, retained for parsing but never rendered as chat prose.
+	qualityResult      *agent.FlowResult // Bound to this turn until successful exit.
+	flowSplit          bool              // Scheduler protocol, retained for parsing but never rendered as chat prose.
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool

@@ -365,7 +365,7 @@ func TestFlowSkippedRepair(t *testing.T) {
 	f := a.newFlow(a.Repos[0], "Sample workflow", [4]config.AgentRole{})
 	f.Tasks = []config.FlowTask{{ID: "one", Title: "Completed", Step: config.FlowStep{Done: true}, Integrated: true}, {ID: "two", Title: "Skipped", Step: config.FlowStep{Skipped: true}, Integrated: true}}
 	f.State, f.Phase = "review", "review"
-	a.finishQuality(f, flowReview, "COVE_REVISE two")
+	a.finishQuality(f, flowReview, &Message{Text: "COVE_REVISE two"})
 	if f.State != "revise" || f.RepairOwner != "" || f.Repairs != 0 {
 		t.Fatalf("repair of skipped task: %s %q %d", f.State, f.RepairOwner, f.Repairs)
 	}

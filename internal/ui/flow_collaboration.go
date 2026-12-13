@@ -36,6 +36,12 @@ func (a *App) flowToolOwner(th *Thread) (*config.Flow, int, string) {
 		if i == flowPlan && (f.Phase == "assist" || f.Phase == "split") {
 			return f, i, f.Phase
 		}
+		if i == flowTest && f.Phase == "test" || i == flowReview && f.Phase == "review" {
+			if f.Steps[i].ReportID != "" {
+				return f, i, "clarify"
+			}
+			return f, i, "quality"
+		}
 		if f.Phase == "build" && (i == flowFront || i == flowBack || i >= firstTask) {
 			return f, i, "worker"
 		}
@@ -49,6 +55,15 @@ func (a *App) applyFlowTool(th *Thread, msg *Message, ev agent.Event) {
 		return
 	}
 	switch scope {
+	case "quality":
+		if ev.ToolID == "submit_result" {
+			result, ok := agent.ParseFlowResult([]byte(ev.Text))
+			if !ok || msg.qualityResult != nil && !sameVerdict(*msg.qualityResult, result) {
+				// Keep disagreement sticky even if a later submission says passed.
+				result = agent.FlowResult{}
+			}
+			msg.qualityResult = &result
+		}
 	case "split", "assist":
 		if scope == "split" && ev.ToolID == "dispatch_tasks" || scope == "assist" && ev.ToolID == "revise_plan" {
 			// The last submission in this turn replaces previous drafts. Never

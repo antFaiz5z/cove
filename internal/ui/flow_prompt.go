@@ -1,12 +1,17 @@
 package coveui
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"cove/internal/config"
 )
+
+// Saved roles can contain the old stage-specific protocol in any locale.
+// Keep expertise and preferences, dropping only sentences that prescribe markers.
+var legacyVerdictInstruction = regexp.MustCompile(`[^。！？.!?\n]*COVE_(PASS|REVISE|TEST_FAILED|BLOCKED|FAILED)[^。！？.!?\n]*[。！？.!?]?`)
 
 func (a *App) flowPrompt(f *config.Flow, i int) string {
 	role := stepRole(f, i)
@@ -28,6 +33,12 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		feedback = f.Feedback
 	}
 	parts := []string{a.t("flow.instruction." + instruction), role.Prompt, f.Goal, feedback}
+	if i == flowTest || i == flowReview {
+		parts[1] = strings.TrimSpace(legacyVerdictInstruction.ReplaceAllString(role.Prompt, ""))
+		if parts[1] == a.t("flow.instruction.test") || parts[1] == a.t("flow.instruction.review") {
+			parts[1] = ""
+		}
+	}
 	if assignment >= firstTask {
 		parts[2] = a.t("flow.reference") + "\n" + f.Goal
 	}
@@ -57,8 +68,6 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 				parts = append(parts, verifyErr)
 			}
 			parts = append(parts, f.RepairOwner)
-		} else {
-			parts = append(parts, a.t("flow.verdict"))
 		}
 	}
 	if i == flowReview && f.BaseSHA != "" {
@@ -84,6 +93,10 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		deps = append(workerIndexes(f), flowFix)
 	} else {
 		deps = dependencies[assignment]
+		// A new test invalidates the previous review, even if its thread still exists.
+		if i == flowFix && !f.Steps[flowTest].Done && f.Steps[flowReview].ReportID == "" {
+			deps = []int{flowTest}
+		}
 	}
 	if previous := stepAt(f, i).Previous; previous != "" {
 		parts = append(parts, a.t("flow.handoff"))
@@ -102,6 +115,12 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	scope := ""
 	if assignment >= firstTask {
 		scope = a.t("flow.scope") + "\n" + stepTitle(a, f, assignment)
+	} else if i == flowTest || i == flowReview {
+		marker := "COVE_REVISE"
+		if i == flowTest {
+			marker = "COVE_TEST_FAILED"
+		}
+		scope = a.t("flow.verdict") + "\n" + marker
 	}
 	type depReport struct {
 		title string

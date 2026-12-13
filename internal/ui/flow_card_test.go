@@ -46,6 +46,7 @@ func TestFlowCoordinatorCard(t *testing.T) {
 		review := &Thread{ID: "review-example", Provider: "claude", Messages: []*Message{{ID: "report", Text: issue + "\nCOVE_REVISE api"}}}
 		a.Threads = append(a.Threads, worker, review)
 		f.State, f.Phase = "review", "review"
+		f.Repairs = 2 // Exercise the manual handoff after the automatic repair limit.
 		a.flowTurnEnded(review, review.Messages[0])
 		if f.State != "revise" || f.RepairOwner != "api" {
 			t.Fatal("expected manual review handoff", f.State)

@@ -873,6 +873,10 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
 	}
 	_, _, req.FlowTools = a.flowToolOwner(th)
+	if req.FlowTools == "clarify" {
+		// Reuse the provider's read-only analysis restrictions for formatting only.
+		req.Coordinator, req.FlowTools = true, ""
+	}
 	if req.Coordinator {
 		req.Mode = agent.CoordinatorMode(req.Provider)
 	}
