@@ -22,7 +22,7 @@ func (a *App) runningFlowStep(th *Thread) (*config.Flow, int) {
 		}
 		for i := range firstTask + len(f.Tasks) {
 			step := stepAt(f, i)
-			if !step.Running || step.ThreadID != th.ID || a.flow.launches[step] != nil {
+			if !step.Running || step.ThreadID != th.ID || a.flow.launches[step] != nil || a.flow.taskChecks[step] != nil {
 				continue
 			}
 			return f, i
@@ -173,6 +173,7 @@ func (a *App) revisedTasks(f *config.Flow) ([]config.FlowTask, error) {
 				return nil, invalid
 			}
 			task.Step = old.Step
+			task.CheckCommand = old.CheckCommand
 			result[i-firstTask] = task
 		} else {
 			result = append(result, task)

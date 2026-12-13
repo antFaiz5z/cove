@@ -50,6 +50,7 @@ type flowWorkspace struct {
 	diffOrder       []flowDiffKey // Least recently used first.
 	diffSelected    map[string]*ui.Signal[string]
 	check           *ui.Signal[string]
+	taskChecks      map[*config.FlowStep]*context.CancelFunc
 	checks          map[*config.Flow]context.CancelFunc
 	verifyErrors    map[*config.Flow]string
 	teams           []config.SavedTeam

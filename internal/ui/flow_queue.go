@@ -103,6 +103,11 @@ func (a *App) pauseWorker(f *config.Flow, i int) {
 }
 
 func (a *App) stopWorker(s *config.FlowStep) {
+	if cancel := a.flow.taskChecks[s]; cancel != nil {
+		delete(a.flow.taskChecks, s)
+		(*cancel)()
+		return
+	}
 	if a.flow.launches[s] != nil {
 		delete(a.flow.launches, s)
 		return

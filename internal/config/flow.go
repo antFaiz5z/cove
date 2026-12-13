@@ -49,10 +49,11 @@ type TaskResult struct {
 }
 
 type FlowStep struct {
-	Result    *TaskResult `json:"result,omitempty"` // Immutable after successful turn completion.
-	RerunRole *AgentRole  `json:"rerun_role,omitempty"`
-	Help      string      `json:"help,omitempty"`
-	Guidance  string      `json:"guidance,omitempty"`
+	CheckFailure string      `json:"check_failure,omitempty"`
+	Result       *TaskResult `json:"result,omitempty"` // Immutable after successful turn completion.
+	RerunRole    *AgentRole  `json:"rerun_role,omitempty"`
+	Help         string      `json:"help,omitempty"`
+	Guidance     string      `json:"guidance,omitempty"`
 
 	ReportID string `json:"report_id,omitempty"`
 	Hold     string `json:"hold,omitempty"`
@@ -66,12 +67,13 @@ type FlowStep struct {
 }
 
 type FlowTask struct {
-	ID         string    `json:"id"`
-	Title      string    `json:"title"`
-	DependsOn  []string  `json:"depends_on,omitempty"` // Read-only view. Use slices.Clone before modifying in place.
-	Role       AgentRole `json:"role"`
-	Step       FlowStep  `json:"step"`
-	Integrated bool      `json:"integrated,omitempty"`
+	CheckCommand string    `json:"check_command,omitempty"`
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	DependsOn    []string  `json:"depends_on,omitempty"` // Read-only view. Use slices.Clone before modifying in place.
+	Role         AgentRole `json:"role"`
+	Step         FlowStep  `json:"step"`
+	Integrated   bool      `json:"integrated,omitempty"`
 }
 
 type FlowEvent struct {
@@ -111,6 +113,7 @@ type Flow struct {
 	PRHead        string       `json:"pr_head,omitempty"`
 	PRNumber      int          `json:"pr_number,omitempty"`
 	PRRepo        string       `json:"pr_repo,omitempty"`
+	CheckCommands []string     `json:"check_commands,omitempty"` // Nonempty chains supersede the legacy single command.
 	CheckCommand  string       `json:"check_command,omitempty"`
 	CheckedSHA    string       `json:"checked_sha,omitempty"`
 	Tasks         []FlowTask   `json:"tasks,omitempty"`
