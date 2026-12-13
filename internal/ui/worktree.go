@@ -78,6 +78,16 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		done(git.WorktreeRemoval{}, core.ErrRepoNotFound)
 		return
 	}
+	remove := git.RemoveWorktree
+	if discardIgnored {
+		remove = git.RemoveWorktreeIncludingIgnored
+	}
+	a.removeThreadWorktree(ctx, t, repo.Path, worktreeBase(t, repo), remove, done)
+}
+
+type worktreeRemover func(context.Context, string, string, string) (git.WorktreeRemoval, error)
+
+func (a *App) removeThreadWorktree(ctx context.Context, t *Thread, root, base string, remove worktreeRemover, done func(git.WorktreeRemoval, error)) {
 	key := threadWorktreeKey(t)
 	if a.removingWorktrees[key] {
 		done(git.WorktreeRemoval{}, core.ErrWorktreeBusy)
@@ -96,11 +106,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		a.removingWorktrees = make(map[string]bool)
 	}
 	a.removingWorktrees[key] = true
-	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
-	remove := git.RemoveWorktree
-	if discardIgnored {
-		remove = git.RemoveWorktreeIncludingIgnored
-	}
+	id, path := t.ID, t.WorktreePath
 	go func() {
 		// Finish reconciling desktop state even if a remote caller disconnects.
 		result, err := remove(context.WithoutCancel(ctx), root, path, base)

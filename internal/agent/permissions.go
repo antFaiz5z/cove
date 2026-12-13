@@ -1,6 +1,9 @@
 package agent
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // PermissionMode identifies a provider-native permission / sandbox mode passed
 // directly to the underlying local CLI (claude, codex, or agy).
@@ -565,4 +568,26 @@ func PermissionModeFromLegacyInt(p Provider, legacy int) PermissionMode {
 	default:
 		return DefaultPermissionMode(p)
 	}
+}
+
+// CoordinatorMode is resolved per turn, including resumed sessions. Several
+// providers silently map "plan" to a writable default, so require an explicit mode.
+func CoordinatorMode(p Provider) PermissionMode {
+	switch p {
+	case ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderKimi, ProviderOpenCode,
+		ProviderMiMoCode, ProviderOhMyPi, ProviderCursor, ProviderCodeBuddy, ProviderDroid, ProviderZCode:
+		return NormalizePermissionMode(p, ModePlan)
+	}
+	return ""
+}
+
+func (req *RunRequest) restrictCoordinator() error {
+	if !req.Coordinator {
+		return nil
+	}
+	req.Mode = CoordinatorMode(req.Provider)
+	if req.Mode == "" {
+		return fmt.Errorf("%s has no supported coordinator mode", req.Provider)
+	}
+	return nil
 }

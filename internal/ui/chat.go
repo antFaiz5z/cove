@@ -28,7 +28,11 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 	dropIndicatorSig := ui.NewSignal(-1)
 	activeZoneSig := ui.NewSignal(dropZoneNone)
 
-	ui.Column().Key(pane.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background)).Children(func() {
+	// Focus changes rebuild the tab bar. Measure the retained pane so the
+	// caption buttons keep their space during that frame.
+	column := ui.Column().Key(pane.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Background))
+	paneSize := column.Size()
+	column.Children(func() {
 		ui.Dynamic(func() {
 			_ = a.sig.tabsRev.Get()
 			_ = a.sig.panesRev.Get()
@@ -36,7 +40,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 			_ = a.sig.showDiff.Get()
 			_ = a.sig.overlayRev.Get()
 			_ = a.sig.locale.Get()
-			a.renderTabBar(pal, pane, pane == a.focusedPane(), topLeft, topRight, dropIndicatorSig)
+			a.renderTabBar(pal, pane, paneSize, pane == a.focusedPane(), topLeft, topRight, dropIndicatorSig)
 		})
 
 		bodyWrap := ui.Box().Key("pane-body-"+pane.ID).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
@@ -98,7 +102,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						a.renderThreadSubheader(pal, p, tab, t)
 					})
 
-					if tab.showTUI(t) {
+					if a.canUseAgentTUI(t) && tab.showTUI(t) {
 						ui.Dynamic(func() {
 							a.trackChat(&t.terminalRev)
 							_ = a.sig.locale.Get()
@@ -107,7 +111,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						return
 					}
 					ui.Dynamic(func() {
-						if tab.ensureViewModeSig().Get() == 1 {
+						if a.canUseAgentTUI(t) && tab.ensureViewModeSig().Get() == 1 {
 							_ = a.sig.locale.Get()
 							ui.Text(a.t("chat.tuiWaiting")).Style(style.Width(style.Fill), style.Padding(6, 14), style.Background(pal.SurfaceMuted), style.FontSize(12), style.TextColor(pal.TextSecondary))
 						}
@@ -127,7 +131,11 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								ui.Dynamic(func() {
 									_ = a.sig.chatRev.Get()
 									_ = a.sig.locale.Get()
-									a.renderEmptyThreadCanvas(pal, p, tab, t)
+									if a.coordinatorFlow(t.ID) != nil {
+										ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Padding(16)).Children(func() { a.renderInlineFlow(pal, p, t, nil, p.ID+"-"+tab.ID) })
+									} else {
+										a.renderEmptyThreadCanvas(pal, p, tab, t)
+									}
 								})
 								return
 							}
@@ -141,6 +149,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 								ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 									ui.Column().Style(style.Width(style.Fill), style.MaxWidth(740)).Children(func() {
 										a.renderMessage(pal, p, tab, t, msg)
+										a.renderInlineFlow(pal, p, t, msg, p.ID+"-"+tab.ID)
 									})
 								})
 							}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(18, 22, 32, 22), style.Gap(20)).EstimatedRowHeight(120)
@@ -185,7 +194,8 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 									style.Hover(style.Background(pal.SurfaceHover), style.BorderColor(pal.BorderStrong)),
 									style.Dynamic(func() style.Attr {
 										sz := wrapSize.Get()
-										if sz.Width > 140 {
+										// Keep the floating shortcut clear of inline orchestration actions.
+										if t.Team == nil && sz.Width > 140 {
 											return style.Left((sz.Width - 108) / 2)
 										}
 										return style.Right(16)
@@ -312,32 +322,35 @@ func tabInsertIndexAt(pane *ChatPane, wx float32) int {
 	return len(pane.Tabs)
 }
 
-func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, topLeft, topRight bool, dropIndicatorSig *ui.Signal[int]) {
+func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, paneSize ui.Reader[ui.Size], isFocused, topLeft, topRight bool, dropIndicatorSig *ui.Signal[int]) {
 	c := ui.Current()
 	bar := c.TitleBar().Get()
 	barH := max(float32(40), bar.Height)
 	padL := float32(8)
-	if topLeft && a.SidebarHidden && bar.Left > 0 {
-		padL = bar.Left + 8
+	if topLeft && a.SidebarHidden {
+		padL = workspaceTitleInset(bar)
 	}
-	padR := float32(8)
-	if topRight && bar.Right > 0 && !(a.ShowDiff && a.activeThread() != nil) {
-		padR = bar.Right + 8
+	right := float32(0)
+	if topRight && !a.sig.showDiff.Get() {
+		right = bar.Right
 	}
 
-	tabBar := ui.Row().Key("tab-bar-"+pane.ID).
-		Style(
-			style.Height(barH),
-			style.Padding(4, padR, 0, padL),
-			style.Background(pal.Stage),
-			style.BorderColor(pal.BorderSubtle),
-			style.Align(style.End),
-			style.Justify(style.SpaceBetween),
-			style.Gap(6),
-			style.NoShrink(true),
-			style.BorderWidth(0, 0, 1, 0),
-		).
-		DragWindow()
+	tabBar := ui.Row().Key("tab-bar-"+pane.ID).DragWindow().Style(
+		style.Dynamic(func() style.Attr {
+			// Keep a clickable tab beside the add, close and split buttons.
+			if width := paneSize.Get().Width; right > 0 && width > 0 && width-right < 220 {
+				return style.Of(style.Height(barH+bar.Height), style.Padding(4+bar.Height, 8, 0, padL))
+			}
+			return style.Of(style.Height(barH), style.Padding(4, right+8, 0, padL))
+		}),
+		style.Background(pal.Stage),
+		style.BorderColor(pal.BorderSubtle),
+		style.Align(style.End),
+		style.Justify(style.SpaceBetween),
+		style.Gap(6),
+		style.NoShrink(true),
+		style.BorderWidth(0, 0, 1, 0),
+	)
 
 	// Single drop target on the whole tab bar avoids flicker across the 3px gaps
 	// between tabs and lets trailing empty space append cleanly to the strip.
@@ -440,7 +453,7 @@ func (a *App) renderTabBar(pal components.Palette, pane *ChatPane, isFocused, to
 					})
 
 				// Keep a reachable tab strip when the top-right pane is narrow.
-				ui.Show(func() bool { return len(a.Panes) == 1 || tabBar.Size().Get().Width >= 320 }, func() {
+				ui.Show(func() bool { return len(a.Panes) == 1 || paneSize.Get().Width-right >= 320 }, func() {
 					// Compact live language switcher popover ("EN", "中文", "日本語", …).
 					langAttrs := []style.Attr{
 						style.Height(28),
@@ -770,7 +783,14 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 		).
 		Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-				if t.isQuickChat() {
+				if t.Team != nil {
+					project := t.Team.RepoID
+					if repo := a.repoByID(project); repo != nil {
+						project = repo.Name
+					}
+					ui.Icon(graphIcon).Style(style.FontSize(14), style.TextColor(pal.TextSecondary))
+					ui.Text(joinNotificationParts(project, t.Team.Base)).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.MinWidth(0))
+				} else if t.isQuickChat() {
 					ui.Row().Key("quick-pill-"+t.ID).
 						Style(
 							style.Padding(3, 8),
@@ -888,26 +908,32 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 				}
 			})
 
+			// Team hosts have no single CLI session to hand off or resume in a TUI.
+			if t.Team != nil {
+				return
+			}
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if tab.ViewMode == 0 && len(t.Messages) > 0 {
 					btn := components.GhostButton(pal, a.t("handoff.open"), icons.arrowRight, pal.TextSecondary, false)
 					btn.Key("handoff-" + pane.ID + "-" + tab.ID).OnClick(func() { a.focusPane(pane); a.openHandoff(t, handoffContinue) })
 				}
-				modeSig := tab.ensureViewModeSig()
-				components.Segmented(pal, modeSig, false, a.t("chat.modeChat"), a.t("chat.modeTUI"))
-				ui.Watch(modeSig.Get, func(next, prev int) {
-					if next == prev || tab.ViewMode == next {
-						return
-					}
-					tab.ViewMode = next
-					a.focusPane(pane)
-					if tab.ViewMode == 1 {
-						a.ensureAgentTUI(t, false)
-					} else {
-						a.refreshThreadDiffsAsync(t, nil, false)
-					}
-					a.Sync()
-				})
+				if a.canUseAgentTUI(t) {
+					modeSig := tab.ensureViewModeSig()
+					components.Segmented(pal, modeSig, false, a.t("chat.modeChat"), a.t("chat.modeTUI"))
+					ui.Watch(modeSig.Get, func(next, prev int) {
+						if next == prev || tab.ViewMode == next {
+							return
+						}
+						tab.ViewMode = next
+						a.focusPane(pane)
+						if tab.ViewMode == 1 {
+							a.ensureAgentTUI(t, false)
+						} else {
+							a.refreshThreadDiffsAsync(t, nil, false)
+						}
+						a.Sync()
+					})
+				}
 
 				if t.hasWorkspaceDir() {
 					if !compact {
@@ -928,6 +954,10 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 				}
 			})
 		})
+}
+
+func (a *App) canUseAgentTUI(t *Thread) bool {
+	return t.Team == nil && (a.coordinatorFlow(t.ID) == nil || agent.SupportsCoordinatorTUI(agent.Provider(t.Provider)))
 }
 
 func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
@@ -1337,10 +1367,16 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				})
 
 				var area *ui.TextAreaElement
+				reviewTeam, mentionKey := a.renderChatTeam(pal, pane, tab, nil, promptSig, &area)
+				submitChat := func() {
+					if !reviewTeam() {
+						a.createThreadInTab(pane, tab)
+					}
+				}
 				area = ui.TextAreaBase(a.goalEditorText(tab, nil, promptSig)).
 					Placeholder(func() string {
 						_ = a.sig.locale.Get()
-						if agent.IsGoalCommand(agent.Provider(tab.NewProvider), promptSig.Get()) {
+						if !tab.team.active() && agent.IsGoalCommand(agent.Provider(tab.NewProvider), promptSig.Get()) {
 							return a.t("goal.placeholder")
 						}
 						_ = a.sig.chatRev.Get()
@@ -1370,6 +1406,9 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 						return ok
 					}).
 					OnTextKey(func(k ui.TextKey) bool {
+						if mentionKey(k) {
+							return true
+						}
 						if k.Key != ui.KeyEnter {
 							return false
 						}
@@ -1382,7 +1421,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							return false
 						}
 						tab.NewPrompt = promptSig.Peek()
-						a.createThreadInTab(pane, tab)
+						submitChat()
 						a.Sync()
 						return true
 					})
@@ -1399,6 +1438,10 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					_ = a.sig.locale.Get()
 					_, effectiveMode, repo, base := resolveMode()
 					model := a.syncBlankAgent(tab)
+					if tab.team.active() {
+						a.renderTeamSubmit(pal, tab, nil, promptSig, submitChat)
+						return
+					}
 
 					if model.Provider == "" {
 						a.renderAgentUnavailable(pal, "")
@@ -1580,7 +1623,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 							components.PrimaryButton(pal, startLabel, icons.send).
 								Key("blank-start-" + tab.ID).
 								OnClick(func() {
-									a.createThreadInTab(pane, tab)
+									submitChat()
 									a.Sync()
 								})
 						})
@@ -1755,6 +1798,9 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 }
 
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
+	if m.IsUser && m.flowSplit {
+		return
+	}
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
 	if m.HandoffFrom != "" && m.HandoffTo != "" {
@@ -1980,7 +2026,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 			hasText := strings.TrimSpace(displayText) != "" || qCard != nil || len(m.LiveQuestions) > 0
 			if !m.ThinkingLive && hasText {
-				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
+				canRetry := tab.edit == nil && t.Team == nil && isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(
 					style.Gap(4),
 					style.Align(style.Center),
@@ -2078,7 +2124,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderCreatedPRRow(pal, pr)
 			})
 
-			if tab.edit == nil && isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Status != StatusRunning {
+			if tab.edit == nil && isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Team == nil && t.Status != StatusRunning {
 				a.renderPromptSuggestions(pal, pane, tab, t, m)
 			}
 		})
@@ -2124,7 +2170,7 @@ func (a *App) renderPromptSuggestions(pal components.Palette, pane *ChatPane, ta
 }
 
 func displayMessageText(t *Thread, m *Message) string {
-	if m == nil || m.IsUser || m.Text == "" {
+	if m == nil || m.IsUser || m.flowSplit || m.Text == "" {
 		return ""
 	}
 	if t != nil && t.Provider == ProviderCodex && strings.Contains(m.Text, "::") {
@@ -2148,10 +2194,13 @@ func lastUserPrompt(t *Thread) string {
 
 func (a *App) retryLastPrompt(pane *ChatPane, tab *ChatTab, t *Thread) {
 	prompt := lastUserPrompt(t)
-	if prompt == "" || t == nil {
+	if prompt == "" || t == nil || t.Team != nil {
 		return
 	}
 	a.focusPane(pane)
+	if last := t.Messages[len(t.Messages)-1]; last.outcome != "" && a.retryInterruptedStep(t) {
+		return
+	}
 	if last := t.Messages[len(t.Messages)-1]; last.handoff != nil && t.SessionID == "" && last.outcome == agent.TurnFailed && tab.pendingSwitch == nil {
 		if busy, _ := threadActiveRun(t); !busy && a.checkAgentCLI(t.Provider) {
 			for i := len(t.Messages) - 2; i >= 0; i-- {
@@ -4040,8 +4089,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 
 				ui.Dynamic(func() {
 					_ = a.sig.locale.Get()
-					a.renderGoalFallback(pal, pane, tab, t)
-					a.renderSlashCommandMenu(pal, pane, tab, t, composerSig)
+					if t.Team == nil {
+						a.renderGoalFallback(pal, pane, tab, t)
+						a.renderSlashCommandMenu(pal, pane, tab, t, composerSig)
+					}
 				})
 
 				surface := components.ComposerSurface(pal).
@@ -4088,11 +4139,17 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					})
 
 					var area *ui.TextAreaElement
+					reviewTeam, mentionKey := a.renderChatTeam(pal, pane, tab, t, composerSig, &area)
+					submitChat := func() {
+						if !reviewTeam() {
+							a.sendMessageInTab(pane, tab)
+						}
+					}
 					area = ui.TextAreaBase(a.goalEditorText(tab, t, composerSig)).
 						Placeholder(func() string {
 							a.trackChat(&t.turnRev)
 							_ = a.sig.locale.Get()
-							if agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) {
+							if t.Team == nil && agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) {
 								return a.t("goal.placeholder")
 							}
 							switch {
@@ -4118,7 +4175,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							return ok
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
+							if mentionKey(k) {
+								return true
+							}
+							if t.Team == nil && k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
 							}
 							if k.Key != ui.KeyEnter {
@@ -4130,6 +4190,13 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 								return true
 							}
 							if k.Mods == ui.Cmd|ui.Shift {
+								// A team host has no individual CLI turn to steer.
+								if t.Team != nil {
+									if strings.TrimSpace(composerSig.Peek()) != "" {
+										submitChat()
+									}
+									return true
+								}
 								tab.ComposerInput = composerSig.Peek()
 								if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 									a.steerMessageInTab(pane, tab)
@@ -4142,7 +4209,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 							}
 							tab.ComposerInput = composerSig.Peek()
 							if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
-								a.sendMessageInTab(pane, tab)
+								submitChat()
 								a.Sync()
 							}
 							return true
@@ -4175,6 +4242,10 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						isRunning, liveMsg := threadActiveRun(t)
 						prov, model, effort, mode := tab.composerAgent(t)
 						_, cliInstalled := a.isCLIInstalled(prov)
+						if t.Team != nil {
+							a.renderTeamSubmit(pal, tab, t, composerSig, submitChat)
+							return
+						}
 						if !cliInstalled {
 							a.renderAgentUnavailable(pal, prov)
 						}
@@ -4222,22 +4293,26 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										})
 								})
 								if !compact {
-									modeOpt := a.permissionModeOption(prov, mode)
-									modeLbl := a.t(modeOpt.LabelKey)
-									modeCol := pal.TextMuted
-									if modeOpt.Danger {
-										modeCol = pal.Danger
+									if a.coordinatorFlow(t.ID) != nil {
+										components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.t("flow.readOnlyPlanning"))
+									} else {
+										modeOpt := a.permissionModeOption(prov, mode)
+										modeLbl := a.t(modeOpt.LabelKey)
+										modeCol := pal.TextMuted
+										if modeOpt.Danger {
+											modeCol = pal.Danger
+										}
+										modeWrap := ui.Box().Key("comp-mode-" + tab.ID)
+										modeWrap.Children(func() {
+											active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
+											components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
+												Key("comp-mode-btn-" + tab.ID).
+												OnClick(func() {
+													a.focusPane(pane)
+													a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
+												})
+										})
 									}
-									modeWrap := ui.Box().Key("comp-mode-" + tab.ID)
-									modeWrap.Children(func() {
-										active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
-										components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
-											Key("comp-mode-btn-" + tab.ID).
-											OnClick(func() {
-												a.focusPane(pane)
-												a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
-											})
-									})
 									if a.threadHasGitDiffs(t) {
 										components.GhostButton(pal, "@git-diff", nil, pal.TextMuted, false).
 											Key("comp-gitdiff-" + tab.ID).
@@ -4271,7 +4346,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										components.PrimaryButton(pal, submitLabel, icons.send).
 											Key("comp-queue-" + tab.ID).
 											OnClick(func() {
-												a.sendMessageInTab(pane, tab)
+												submitChat()
 												a.Sync()
 											})
 										components.IconButton(pal, a.t("chat.stop"), icons.stopSquare, false).
@@ -4302,7 +4377,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									components.PrimaryButton(pal, a.t("chat.send"), icons.send).
 										Key("comp-send-" + tab.ID).
 										OnClick(func() {
-											a.sendMessageInTab(pane, tab)
+											submitChat()
 											a.Sync()
 										})
 								})

@@ -1639,6 +1639,10 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 		if th == nil || th.IsDemo {
 			return
 		}
+		if th.Team != nil {
+			result = errors.New(d.app.t("team.desktopOnly"))
+			return
+		}
 		if d.app.isRemovingWorktree(th) {
 			result = core.ErrWorktreeBusy
 			return

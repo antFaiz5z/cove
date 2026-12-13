@@ -9,6 +9,25 @@ import (
 	"time"
 )
 
+var claudeAnalysisTools = []string{"Read", "Glob", "Grep"}
+
+const claudeAnalysisInstruction = "You are Cove's read-only coordinator. Use the requested Cove tool when available, otherwise return the requested analysis or task JSON, then stop. Cove handles approval, delegation and implementation. Do not enter or exit plan mode, write a plan file, or implement the task."
+
+func appendClaudePermissions(args []string, req RunRequest) []string {
+	if req.flowURL != "" {
+		cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"cove_flow": map[string]string{"type": "http", "url": req.flowURL}}})
+		args = append(args, "--mcp-config", string(cfg), "--allowedTools", strings.Join(req.claudeFlowTools(), ","))
+	}
+	if !req.Coordinator {
+		return append(args, "--permission-mode", string(NormalizePermissionMode(ProviderClaude, req.Mode)))
+	}
+	// Claude's native plan mode can grant implementation via ExitPlanMode.
+	// Limit the tool surface before the CLI can auto-approve a request.
+	return append(args, "--permission-mode", string(ModeClaudeDontAsk),
+		"--tools", strings.Join(claudeAnalysisTools, ","), "--strict-mcp-config",
+		"--disable-slash-commands", "--append-system-prompt", claudeAnalysisInstruction)
+}
+
 func buildClaudeArgs(req RunRequest) []string {
 	args := []string{
 		"-p",
@@ -37,8 +56,7 @@ func buildClaudeArgs(req RunRequest) []string {
 		}
 	}
 	args = appendClaudeSettings(args, req.ServiceTier, "")
-	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
-	args = append(args, "--permission-mode", string(mode))
+	args = appendClaudePermissions(args, req)
 	args = append(args, "--", req.Prompt)
 	return args
 }
@@ -73,8 +91,7 @@ func buildClaudeStreamArgs(req RunRequest) []string {
 		}
 	}
 	args = appendClaudeSettings(args, req.ServiceTier, "")
-	mode := NormalizePermissionMode(ProviderClaude, req.Mode)
-	args = append(args, "--permission-mode", string(mode))
+	args = appendClaudePermissions(args, req)
 	return args
 }
 

@@ -7,7 +7,7 @@ import (
 
 func buildAntigravityACPArgs(req RunRequest) []string {
 	args := []string{"acp"}
-	if NormalizePermissionMode(ProviderAntigravity, req.Mode) == ModeAgyBypass {
+	if !req.Coordinator && NormalizePermissionMode(ProviderAntigravity, req.Mode) == ModeAgyBypass {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	for _, dir := range req.AddDirs {
@@ -19,6 +19,9 @@ func buildAntigravityACPArgs(req RunRequest) []string {
 }
 
 func antigravityACPModeID(req RunRequest) string {
+	if req.Coordinator {
+		return "plan"
+	}
 	normMode := NormalizePermissionMode(ProviderAntigravity, req.Mode)
 	if normMode == ModeAgyBypass {
 		return ""

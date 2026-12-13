@@ -826,6 +826,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	if a.Runner == nil && !useBackground {
 		return
 	}
+	a.invalidateRepairGrants(th.WorktreePath)
 	th.cancelTurn()
 	terminalDone := th.closeAgentTUI()
 	// A preview or failed launch can also hold a now-stale resume command.
@@ -833,7 +834,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.AgentTermErr = ""
 
 	th.Status = StatusRunning
-	th.StartedAt = time.Now()
+	now := time.Now()
+	th.StartedAt = now
+	th.lastActivity = now
 	th.resumeOnQuota = false
 	th.pendingGoal = th.goalControlKey(prompt)
 	th.Elapsed = "0m 00s"
@@ -865,8 +868,13 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
+		Coordinator:            a.coordinatorFlow(th.ID) != nil,
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+	}
+	_, _, req.FlowTools = a.flowToolOwner(th)
+	if req.Coordinator {
+		req.Mode = agent.CoordinatorMode(req.Provider)
 	}
 	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
 		req.SessionGoal = th.goal
@@ -1028,9 +1036,11 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				msg.finishStream()
 				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": msg.lastError})
 				th.Status = StatusReady
+				th.touchActivity()
 				a.markThreadUnreadAuto(th, true, true)
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+msg.lastError)
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": msg.lastError})
+				a.flowTurnEnded(th, msg)
 				if a.NotifyComplete {
 					a.notifyThreadFailed(th, msg, msg.lastError)
 				}
@@ -1077,6 +1087,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				break
 			}
 		}
+	}
+	if ev.Kind == agent.EventFlowTool {
+		a.applyFlowTool(th, msg, ev)
+		return
 	}
 	if ev.Kind == agent.EventGoal {
 		a.applyGoalReport(th, msg, ev)
@@ -1326,6 +1340,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventQuestions:
+		th.touchActivity()
 		if len(ev.Questions) > 0 {
 			card := newQuestionCardState(ev.Questions, true)
 			card.QuestionID = ev.QuestionID
@@ -1380,7 +1395,15 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 					ctxWin = msg.Usage.ContextWindow
 				}
 			}
+			usageSession := ""
+			if ev.Usage.SessionTotal {
+				usageSession = th.SessionID
+				if usageSession == "" {
+					usageSession = th.ID
+				}
+			}
 			msg.Usage = &MessageUsage{
+				UsageSession:   usageSession,
 				InputTokens:    ev.Usage.InputTokens,
 				OutputTokens:   ev.Usage.OutputTokens,
 				CachedTokens:   ev.Usage.CachedTokens,
@@ -1450,6 +1473,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventApproval:
 		th.Status = StatusWaiting
+		th.touchActivity()
 		var params []ApprovalParam
 		for _, p := range ev.ApprovalParams {
 			params = append(params, ApprovalParam{Key: p.Key, Value: p.Value})
@@ -1488,7 +1512,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.outcome = agent.TurnFailed
 		}
 		if ev.Err != "" {
-			msg.lastError = ev.Err
+			// CLIs may emit an actionable API error followed by a generic process exit.
+			if msg.lastError == "" || !strings.HasPrefix(ev.Err, "exit status ") {
+				msg.lastError = ev.Err
+			}
 			if msg.Text != "" {
 				msg.Text += "\n\n"
 			}
@@ -1509,6 +1536,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		a.invalidateLocalImageChecks()
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
+		}
+		if msg.outcome == "" {
+			a.checkFlowCompletion(th, msg)
 		}
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil
@@ -1541,6 +1571,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if th.pendingApproval() != nil {
 			th.Status = StatusWaiting
 		}
+		th.touchActivity()
 		locale := a.currentLocaleTag()
 		var interruptedReason string
 		switch msg.outcome {
@@ -1560,6 +1591,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				key = "reply.turnRefused"
 			}
 			status := i18n.T(locale, key)
+			if msg.lastError == "" {
+				msg.lastError = status
+			}
 			interruptedReason = status
 			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
 			a.appendAgentStatus(msg, status)
@@ -1581,11 +1615,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
+			// A queued follow-up bypasses flowTurnEnded for the current reply.
+			a.finishDeliveryDraft(th, msg)
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
 			a.dispatchQueuedMessage(nil, th, next)
 			return
 		}
+		a.flowTurnEnded(th, msg)
 		// Tool updates and Markdown choices only become interactive after streaming.
 		// The transcript resolver also filters out echoes of live questions.
 		var question *QuestionCardState
@@ -1762,6 +1799,7 @@ func (th *Thread) cancelTurn() {
 		th.runningMessage = nil
 	}
 	th.Status = StatusReady
+	th.touchActivity()
 }
 
 func (a *App) stopThreadRun(th *Thread, m *Message) {
@@ -1779,7 +1817,11 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 		a.appendAgentStatus(m, a.t("reply.agentStopped"))
 	}
 	th.Status = StatusReady
+	th.touchActivity()
 	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t("reply.agentStopped"))
+	if m != nil {
+		a.flowTurnEnded(th, m)
+	}
 	if !th.IsDemo {
 		a.savePreferences()
 	}
@@ -2256,6 +2298,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				headline = "Run " + headline
 			}
 			th.Status = StatusWaiting
+			th.touchActivity()
 			th.Messages = append(th.Messages, &Message{
 				ID:   a.nextID("msg-hook"),
 				Text: i18n.T(locale, "reply.hookPushPrompt"),
@@ -2289,6 +2332,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if th.Status == StatusRunning {
 				th.Status = StatusReady
 			}
+			th.touchActivity()
 			a.markThreadUnreadAuto(th, true, true)
 			a.refreshThreadDiffsAsync(th, nil, false)
 			if a.NotifyComplete {
@@ -2425,6 +2469,8 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 	}
+
+	req.Coordinator = a.coordinatorFlow(th.ID) != nil
 
 	// Show the command preview while the background launch resolves any
 	// installation-dependent arguments.

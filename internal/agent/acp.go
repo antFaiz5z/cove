@@ -834,7 +834,7 @@ func startACP(
 		questionsHandler := acpQuestions{ctx: runCtx, emit: emit, write: writeJSON}
 		handlePermissionRequest := func(rawID json.RawMessage, rawParams json.RawMessage) {
 			var p acpPermissionParams
-			if err := json.Unmarshal(rawParams, &p); err != nil {
+			if req.Coordinator || json.Unmarshal(rawParams, &p) != nil {
 				_ = writeJSON(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      rawID,
@@ -1034,6 +1034,9 @@ func startACP(
 				}
 			}
 
+			var init acpInitialization
+			_ = json.Unmarshal(initResp.Result, &init)
+			req.addFlowACP(init)
 			sessRes, err := startACPSession(initCtx, callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
 			if err != nil {
 				return err
@@ -1324,6 +1327,9 @@ func startACPSession(ctx context.Context, callRPC func(context.Context, string, 
 }
 
 func configureACPSession(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), sessRes *acpSessionResult, label, mode string, req RunRequest) error {
+	if req.Coordinator && mode == "" {
+		return fmt.Errorf("%s cannot confirm planning mode", label)
+	}
 	sid := sessRes.SessionID
 	callSetup := func(method string, params map[string]any) error {
 		return callACPSetup(ctx, callRPC, method, params, nil)

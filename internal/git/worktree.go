@@ -30,6 +30,8 @@ type WorktreeRemoval struct {
 	Unmerged       int // -1 if the base could not be compared
 	PreserveBranch bool
 	DetachedAtRisk bool
+	Locked         bool
+	head           string
 	path           string
 }
 
@@ -70,6 +72,12 @@ func InspectWorktreeRemoval(ctx context.Context, repoRoot, worktreePath, base st
 		}
 		state.path = registered
 		for field := range strings.SplitSeq(rest, "\x00") {
+			if head, ok := strings.CutPrefix(field, "HEAD "); ok {
+				state.head = head
+			}
+			if field == "locked" || strings.HasPrefix(field, "locked ") {
+				state.Locked = true
+			}
 			if branch, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
 				state.Branch = branch
 			}
@@ -119,15 +127,21 @@ func InspectWorktreeRemoval(ctx context.Context, repoRoot, worktreePath, base st
 // RemoveWorktree rechecks the candidate and asks Git to remove it without force.
 // A branch with unmerged commits, or without a trustworthy base, is retained.
 func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, base string) (WorktreeRemoval, error) {
-	return removeWorktree(ctx, repoRoot, worktreePath, base, false)
+	return removeWorktree(ctx, repoRoot, worktreePath, base, false, nil)
 }
 
 // RemoveWorktreeIncludingIgnored allows removal of a clean checkout containing ignored files.
 func RemoveWorktreeIncludingIgnored(ctx context.Context, repoRoot, worktreePath, base string) (WorktreeRemoval, error) {
-	return removeWorktree(ctx, repoRoot, worktreePath, base, true)
+	return removeWorktree(ctx, repoRoot, worktreePath, base, true, nil)
 }
 
-func removeWorktree(ctx context.Context, repoRoot, worktreePath, base string, discardIgnored bool) (WorktreeRemoval, error) {
+// RemoveInspectedWorktree limits batch consent to the exact checkout and branch
+// disposition the user saw. A clean directory may have switched branches since.
+func RemoveInspectedWorktree(ctx context.Context, repoRoot, worktreePath, base string, expected WorktreeRemoval) (WorktreeRemoval, error) {
+	return removeWorktree(ctx, repoRoot, worktreePath, base, false, &expected)
+}
+
+func removeWorktree(ctx context.Context, repoRoot, worktreePath, base string, discardIgnored bool, expected *WorktreeRemoval) (WorktreeRemoval, error) {
 	state, err := InspectWorktreeRemoval(ctx, repoRoot, worktreePath, base)
 	if err != nil {
 		return state, err
@@ -140,6 +154,21 @@ func removeWorktree(ctx context.Context, repoRoot, worktreePath, base string, di
 	}
 	if state.Ignored > 0 && !discardIgnored {
 		return state, &WorktreeIgnoredError{Count: state.Ignored}
+	}
+	if expected != nil {
+		if state != *expected || state.Branch == "" || state.head == "" || state.Locked || state.Branch == base {
+			return state, errors.New("worktree changed since inspection")
+		}
+		// An in-progress operation can have a clean index (e.g. a paused rebase).
+		dir, err := runGit(ctx, state.path, "rev-parse", "--absolute-git-dir")
+		if err != nil {
+			return state, err
+		}
+		for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"} {
+			if _, err := os.Lstat(filepath.Join(strings.TrimSpace(dir), marker)); !os.IsNotExist(err) {
+				return state, errors.New("worktree has a pending Git operation")
+			}
+		}
 	}
 	// Git removes ignored files without --force and still protects local edits,
 	// initialized submodules, and locked worktrees.

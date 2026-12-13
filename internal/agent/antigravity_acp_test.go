@@ -1224,6 +1224,57 @@ func TestACPPermissionDecisionDoesNotBroadenConsent(t *testing.T) {
 	}
 }
 
+func TestCoordinatorPermissions(t *testing.T) {
+	req := RunRequest{Provider: ProviderCodex, Mode: ModeCodexBypass, Coordinator: true, Prompt: "Sample"}
+	_, params := codexTurnRequest(req, "sample", nil)
+	if params["approvalPolicy"] != "never" || params["sandboxPolicy"] == nil {
+		t.Error("coordinator lacks per-turn read-only policy")
+	}
+	spec, err := BuildInteractiveCommand(req, false)
+	if err != nil || !strings.Contains(spec.Display, "-s read-only") || !strings.Contains(spec.Display, "-a never") {
+		t.Error("codex terminal can escalate", spec.Display, err)
+	}
+	req.Provider = ProviderAntigravity
+	if antigravityACPModeID(req) != "plan" || strings.Contains(strings.Join(buildAntigravityACPArgs(req), " "), "skip-permissions") {
+		t.Error("coordinator inherited AGY bypass mode")
+	}
+	req.Mode = ModeAgyPlan
+	req.WorktreePath = t.TempDir()
+	for _, start := range []func(*testing.T, string, RunRequest, func(Event)) *RunHandle{startMockACP, startPooledMockACP} {
+		events := make(chan Event, 64)
+		h := start(t, "", req, func(e Event) { events <- e })
+		defer h.Cancel()
+		select {
+		case <-h.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("coordinator waiting for approval")
+		}
+		close(events)
+		var gotText bool
+		for e := range events {
+			if e.Kind == EventApproval || e.Kind == EventError {
+				t.Fatalf("coordinator permission failure: %+v", e)
+			}
+			if e.Kind == EventText {
+				gotText = true
+			}
+		}
+		if !gotText {
+			t.Fatal("coordinator never continued after denial")
+		}
+	}
+}
+
+func TestCoordinatorNoWritableFallback(t *testing.T) {
+	req := RunRequest{Provider: ProviderPi, Coordinator: true}
+	if _, err := BuildInteractiveCommand(req, false); err == nil {
+		t.Error("launched a coordinator without a planning mode")
+	}
+	if err := configureACPSession(t.Context(), nil, &acpSessionResult{}, "sample", "", req); err == nil {
+		t.Error("missing ACP mode silently accepted")
+	}
+}
+
 func TestAntigravityOrchestratorVariantNotSentAsEffort(t *testing.T) {
 	// ParseTabModels groups `gemini-pro-orchestrator` ("Orchestrator (Carbon)")
 	// with EffortOption.Level="carbon" while ModelID has no "-carbon" suffix.

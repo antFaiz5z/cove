@@ -18,7 +18,7 @@ type messageEdit struct {
 }
 
 func (a *App) editableMessage(tab *ChatTab, t *Thread) *Message {
-	if t == nil || t.Status != StatusReady || t.WorktreeCreating || a.isRemovingWorktree(t) ||
+	if t == nil || t.Team != nil || t.Status != StatusReady || t.WorktreeCreating || a.isRemovingWorktree(t) ||
 		tab.pendingSwitch != nil || len(t.Queue) != 0 || t.cancelTUIStart != nil || t.AgentTerm != nil {
 		return nil
 	}

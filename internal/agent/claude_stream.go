@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,13 +236,21 @@ func startClaudeStreamWithArgs(
 				return
 			}
 
+			send := func(response any) {
+				_ = writeJSON(map[string]any{
+					"type":     "control_response",
+					"response": map[string]any{"subtype": "success", "request_id": cr.RequestID, "response": response},
+				})
+			}
+			if slices.Contains(req.claudeFlowTools(), cr.Request.ToolName) {
+				send(map[string]any{"behavior": "allow", "updatedInput": cr.Request.Input})
+				return
+			}
+			if req.Coordinator && !slices.Contains(claudeAnalysisTools, cr.Request.ToolName) {
+				send(map[string]any{"behavior": "deny", "message": claudeAnalysisInstruction})
+				return
+			}
 			if strings.EqualFold(cr.Request.ToolName, "AskUserQuestion") {
-				send := func(response any) {
-					_ = writeJSON(map[string]any{
-						"type":     "control_response",
-						"response": map[string]any{"subtype": "success", "request_id": cr.RequestID, "response": response},
-					})
-				}
 				deny := map[string]any{"behavior": "deny", "message": "The user did not answer the question."}
 				items := ParseStructuredQuestions(cr.Request.Input)
 				if len(items) == 0 {

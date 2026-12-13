@@ -71,7 +71,11 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 
 	// 1. Sessions & Worktrees
 	grpSessions := a.t("cmdPalette.groupSessions")
+	owned := a.flowStepThreads(true)
 	for _, th := range a.Threads {
+		if q == "" && owned[th.ID] {
+			continue
+		}
 		thread := th
 		repo := a.repoByID(thread.RepoID)
 		repoName := ""
@@ -140,6 +144,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.branch,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				if th := a.activeThread(); th != nil {
 					a.forkThreadToNewTab(a.focusedPane(), th)
 				}
@@ -166,6 +171,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.split,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				a.toggleSplitPane()
 				a.Sync()
 			},
@@ -177,10 +183,38 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			icon:     icons.terminal,
 			run: func() {
 				a.ShowSettings = false
+				a.flow.page = ""
 				if tab := a.activeTab(); tab != nil {
 					a.toggleTerminalTrayForTab(tab)
 				}
 				a.Sync()
+			},
+		},
+		{
+			id:       "act-open-workflows",
+			labelKey: "flow.center",
+			icon:     icons.split,
+			run: func() {
+				a.ShowSettings = false
+				a.goFlow("center")
+			},
+		},
+		{
+			id:       "act-open-agents",
+			labelKey: "agents.title",
+			icon:     icons.brain,
+			run: func() {
+				a.ShowSettings = false
+				a.goFlow("agents")
+			},
+		},
+		{
+			id:       "act-open-inbox",
+			labelKey: "flow.inbox",
+			icon:     icons.inbox,
+			run: func() {
+				a.ShowSettings = false
+				a.goFlow("inbox")
 			},
 		},
 		{

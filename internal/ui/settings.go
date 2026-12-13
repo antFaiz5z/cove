@@ -238,9 +238,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							}
 
 							if !matchedAny && q != "" {
-								ui.Column().Style(s.Width(s.Fill), s.Padding(40, 0), s.Align(s.Center)).Children(func() {
-									ui.Text(a.t("settings.noResults")).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-								})
+								components.EmptyState(pal, "settings-no-results", icons.search, a.t("settings.noResults"), "", func() {
+									components.SecondaryButton(pal, a.t("flow.clear"), icons.closeX).Key("settings-clear-search").OnClick(func() {
+										a.sig.settingsSearch.Set("")
+									})
+								}).Style(s.Padding(48, 24))
 							}
 						})
 					})
@@ -861,8 +863,27 @@ func (a *App) renderSettingsAppearance(pal components.Palette, q string) bool {
 	return true
 }
 
+func (a *App) renderAgentToggle(pal components.Palette, m modelOption) {
+	prov := m.Provider
+	_, installed := a.isCLIInstalled(prov)
+	// A missing CLI appears off while its saved preference survives re-detection.
+	enabled := installed && a.EnabledAgents[prov]
+	ui.Box().Key("agent-toggle").Disabled(!installed).Style(s.NoShrink(true)).Children(func() {
+		swSig := ui.NewSignal(enabled)
+		components.Switch(pal, "sw-agent-"+string(prov), swSig, a.tf("settings.agents.toggle", map[string]any{"agent": m.Name}), func(next bool) {
+			if !next && a.enabledAgentCount() <= 1 {
+				swSig.Set(true)
+				a.toast(a.t("settings.agents.keepOne"))
+				return
+			}
+			a.EnabledAgents[prov] = next
+			a.savePreferences()
+			a.markSettings()
+		})
+	})
+}
+
 func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
-	c := ui.Current()
 	if a.Win != nil && !a.agentUpdateChecked {
 		a.CheckAgentUpdates(false)
 	}
@@ -946,8 +967,6 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
-			// A missing CLI appears off while its saved preference survives re-detection.
-			enabled := installed && a.EnabledAgents[prov]
 			pickerOpen := installed && a.ModelPicker.Open && a.ModelPicker.ForSettings && a.ModelPicker.Provider == prov
 			updEntry := a.AgentUpdates[prov]
 			inWSL := a.CLIStatus[agent.Provider(prov)].InWSL()
@@ -1006,20 +1025,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 						} else if known {
 							a.renderAgentInlineInstallControls(pal, m, updEntry)
 						}
-						ui.Box().Key("agent-toggle").Disabled(!installed).Style(s.NoShrink(true)).Children(func() {
-							swSig := ui.NewSignal(enabled)
-							label := a.tf("settings.agents.toggle", map[string]any{"agent": m.Name})
-							components.Switch(pal, "sw-agent-"+string(prov), swSig, label, func(next bool) {
-								if !next && a.enabledAgentCount() <= 1 {
-									swSig.Set(true)
-									c.Toast(a.t("settings.agents.keepOne"))
-									return
-								}
-								a.EnabledAgents[prov] = next
-								a.savePreferences()
-								a.markSettings()
-							})
-						})
+						a.renderAgentToggle(pal, m)
 					})
 				})
 

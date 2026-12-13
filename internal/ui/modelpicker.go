@@ -1338,7 +1338,7 @@ func (a *App) renderModelChoiceList(
 				row.Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderBrandIcon(ic, 14, icColor)
-						ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+						ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 						if inlineEffort != "" {
 							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						}

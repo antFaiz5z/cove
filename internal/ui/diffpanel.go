@@ -13,10 +13,26 @@ import (
 
 func diffPath(file *DiffFile) string { return file.Path }
 
-func (a *App) renderDiffPanel(pal components.Palette) {
-	c := ui.Current()
-	bar := c.TitleBar()
+func inspectorTitleBar() ui.Element {
+	bar := ui.Current().TitleBar()
+	row := ui.Row().DragWindow()
+	size := row.Size()
+	return row.Style(s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		width := size.Get().Width
+		// In narrow splits the toolbar cannot share a row with the caption buttons.
+		if width-b.Right < 300 {
+			var top float32
+			if b.Right > 0 {
+				top = b.Height
+			}
+			return s.Of(s.Height(top+40), s.Padding(top, 6, 0, 6))
+		}
+		return s.Of(s.Height(max(float32(40), b.Height)), s.Padding(0, max(14, b.Right+10), 0, 14))
+	}))
+}
 
+func (a *App) renderDiffPanel(pal components.Palette) {
 	ui.Column().Key("diff-drawer").Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -24,9 +40,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 		components.SidePanelRightTransition,
 	).Children(func() {
 		// Header: Changes + stats + Unified/Split segmented control + close button.
-		ui.Row().DragWindow().Style(
-			s.Height(func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }),
-			s.Padding(func() s.Edges { return s.Pad(0, max(float32(14), bar.Get().Right+10), 0, 14) }),
+		inspectorTitleBar().Style(
 			s.BorderWidth(0, 0, 1, 0),
 			s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center),
@@ -110,10 +124,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				}
 				cur := a.activeDiffPanelFile()
 				if t == nil || cur == nil {
-					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
-						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-						ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
+					components.EmptyState(pal, "diff-empty", icons.fileCode, a.t("diff.emptyTitle"), a.t("diff.emptySubtitle"), nil).Style(s.Padding(24, 20, 40, 20))
 					return
 				}
 

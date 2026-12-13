@@ -46,7 +46,11 @@ func (a *App) renderHandoffActions(p components.Palette, t *Thread) {
 }
 
 func (a *App) renderHandoffPanel(p components.Palette, f *handoffForm) {
-	ui.Column().Key("handoff-form-"+f.src.ID).Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Border), s.NoShrink(true)).Children(func() {
+	ui.ScrollView().Key("handoff-form-"+f.src.ID).Style(
+		s.Width(s.Fill), s.MaxHeight(280), s.Padding(10, 14), s.Gap(8),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Border), s.NoShrink(true),
+		components.DisclosureTransition,
+	).Children(func() {
 		a.renderHandoffFields(p, f)
 	})
 }
@@ -63,9 +67,17 @@ func (a *App) renderHandoffFields(p components.Palette, f *handoffForm) {
 		})
 	}
 	field := func(key string, value *ui.Signal[string], lines int) {
-		ui.TextAreaBase(value).Placeholder(a.t(key)).Lines(lines, lines).Key(key).Style(
+		ui.TextAreaBase(value).Placeholder(a.t(key)).Lines(lines, lines).OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEnter && k.Mods&ui.Cmd != 0 {
+				a.submitHandoff(f)
+				return true
+			}
+			return false
+		}).Key(key).Style(
 			s.Width(s.Fill), s.Padding(9), s.FontSize(13), s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted),
-			s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl))
+			s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl),
+			s.Hover(s.BorderColor(p.BorderStrong)), s.Focused(s.BorderColor(p.BorderStrong)), components.HoverTransition,
+		)
 	}
 	if f.preview != "" {
 		preview := f.preview
@@ -76,8 +88,8 @@ func (a *App) renderHandoffFields(p components.Palette, f *handoffForm) {
 		if f.kind == handoffContinue {
 			height = 310
 		}
-		ui.ScrollView().Key("handoff-preview").Style(s.Width(s.Fill), s.MaxHeight(height), s.Padding(10), s.Radius(10), s.Background(p.SurfaceMuted)).Children(func() {
-			ui.Text(preview).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Text), s.Font(p.EffectiveMonoFont()))
+		ui.ScrollView().Key("handoff-preview").Style(s.Width(s.Fill), s.MaxHeight(height), s.Padding(10), s.Radius(10), s.Background(p.SurfaceMuted), components.DisclosureTransition).Children(func() {
+			ui.Text(preview).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Text), s.Font(p.EffectiveMonoFont())).Selectable()
 		})
 	} else {
 		ui.ScrollView().Key("handoff-agents-"+f.src.ID).Style(s.Width(s.Fill), s.MaxHeight(74)).Children(func() {

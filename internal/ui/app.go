@@ -35,6 +35,7 @@ const defaultSidebarWidth = 260
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
+	flow         flowWorkspace
 	Win          *mygo.Window
 	windowActive ui.Reader[bool]
 
@@ -522,6 +523,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
 					CI:               slices.Clone(sm.CI),
 					timelineRecorded: sm.TimelineRecorded,
+					flowSplit:        sm.FlowSplit,
 				}
 				msg.restoreQuestions(sm.Questions)
 				if len(sm.ChangedFiles) > 0 {
@@ -648,6 +650,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				BaseBranch:   st.BaseBranch,
 				WorktreePath: st.WorktreePath,
 				Workspace:    wsMode,
+				Team:         st.Team,
 				Provider:     prov,
 				ModelID:      st.ModelID,
 				Effort:       st.Effort,
@@ -685,6 +688,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.restorePaneLayout(p.ChatLayout)
 		}
 	}
+	a.restoreFlows(p)
 	if repairedIDs {
 		a.savePreferences()
 	}
@@ -763,6 +767,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			CI:               slices.Clone(m.CI),
 			TimelineRecorded: m.timelineRecorded,
+			FlowSplit:        m.flowSplit,
 		}
 		if m.InlineDiff != nil {
 			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
@@ -999,6 +1004,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			BaseBranch:   th.BaseBranch,
 			WorktreePath: th.WorktreePath,
 			Workspace:    string(th.workspaceMode()),
+			Team:         th.Team,
 			Provider:     string(th.Provider),
 			ModelID:      th.ModelID,
 			Effort:       th.Effort,
@@ -1056,6 +1062,10 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	backgroundRuns := a.BackgroundRuns
 	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
+		Teams:             cloneTeams(a.flow.teams),
+		AgentRoles:        slices.Clone(a.flow.roles),
+		FlowWorkers:       a.flow.workerCap,
+		Flows:             a.savedFlows(),
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
 		EnabledAgents:     enabled,
@@ -1120,20 +1130,16 @@ func (a *App) SavePreferences() {
 // OpenSettings toggles or opens the Arc-styled Settings page.
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
-	a.LangPicker.Open = false
-	a.closeRepoMenu()
-	a.closeFontPicker()
-	a.closeModelPicker()
+	a.closeTransientMenus()
+	a.CommandPalette.Open = false
 	a.ShowSettings = true
 	a.Sync()
 }
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
-	a.LangPicker.Open = false
-	a.closeRepoMenu()
-	a.closeFontPicker()
-	a.closeModelPicker()
+	a.closeTransientMenus()
+	a.CommandPalette.Open = false
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
 	a.Sync()
@@ -1309,6 +1315,7 @@ func (a *App) ToggleSidebar() {
 	if a.ShowSettings {
 		a.closeSettings()
 	}
+	a.flow.page = ""
 	a.SidebarHidden = !a.SidebarHidden
 	a.closeRepoMenu()
 	a.closeSessionMenu()
@@ -1323,6 +1330,7 @@ func (a *App) ToggleDiffPanel() {
 	if a.ShowSettings {
 		a.closeSettings()
 	}
+	a.flow.page = ""
 	a.toggleDiffPanel()
 	a.markScreen()
 	a.markDiff()
@@ -1330,6 +1338,8 @@ func (a *App) ToggleDiffPanel() {
 
 // ToggleSplit toggles side-by-side 2-pane chat mode.
 func (a *App) ToggleSplit() {
+	a.ShowSettings = false
+	a.flow.page = ""
 	a.toggleSplitPane()
 }
 
@@ -1465,6 +1475,13 @@ func expandHome(p string) string {
 // Close shuts down active agent processes, Ghostty terminals, the embedded
 // remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.flow.closed = true
+	if a.flow.cancel != nil {
+		a.flow.cancel()
+	}
+	for _, cancel := range a.flow.checks {
+		cancel()
+	}
 	if a.background.disconnect != nil {
 		a.background.disconnect()
 	}
@@ -1744,6 +1761,33 @@ func (a *App) View() {
 			}
 			return
 		}
+		if a.CommandPalette.Open {
+			return
+		}
+		if a.closeFlowPickers() {
+			return
+		}
+		if a.flow.page != "" {
+			switch a.flow.page {
+			case "role":
+				a.closeRoleEditor()
+			case "editPlan":
+				a.goFlow("detail")
+			case "new":
+				a.goFlow("center")
+			case "detail":
+				a.goFlow(a.flow.detailBack)
+			case "center":
+				if a.flow.search != nil && strings.TrimSpace(a.flow.search.Peek()) != "" {
+					a.flow.search.Set("")
+				}
+			case "inbox":
+				if a.flow.inboxQuery != nil && strings.TrimSpace(a.flow.inboxQuery.Peek()) != "" {
+					a.flow.inboxQuery.Set("")
+				}
+			}
+			return
+		}
 		if a.LightboxImagePath != "" {
 			a.closeImageLightbox()
 			a.markOverlays()
@@ -1763,15 +1807,36 @@ func (a *App) View() {
 		} else if a.LangPicker.Open {
 			a.LangPicker.Open = false
 			a.markOverlays()
-		} else if tab := a.activeTab(); tab != nil && tab.edit != nil && !a.CommandPalette.Open {
+		} else if a.handoff != nil && a.handoff.kind != handoffContinue {
+			a.handoff = nil
+			a.markDiff()
+			a.markOverlays()
+		} else if tab := a.activeTab(); tab != nil && tab.edit != nil {
 			a.finishMessageEdit(tab)
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyB, a.ToggleSidebar)
-	ui.Shortcut(ui.Cmd, ui.KeyD, a.ToggleDiffPanel)
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
+			return
+		}
+		a.ToggleSidebar()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
+			return
+		}
+		a.ToggleDiffPanel()
+	})
 	openNewTab := func() {
 		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
+		if a.flow.page == "center" {
+			a.editFlow(nil, nil)
+			return
+		}
+		if a.flow.page != "" {
 			return
 		}
 		a.openBlankTab(a.focusedPane())
@@ -1780,7 +1845,7 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyT, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyN, openNewTab)
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		p := a.focusedPane()
@@ -1788,7 +1853,7 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		p := a.focusedPane()
@@ -1798,21 +1863,37 @@ func (a *App) View() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		a.toggleSplitPane()
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-		if a.ShowOnboarding || a.ShowSettings || !a.canNavBack() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
+		if a.flow.page != "" {
+			switch a.flow.page {
+			case "role":
+				a.closeRoleEditor()
+			case "editPlan":
+				a.goFlow("detail")
+			case "new":
+				a.goFlow("center")
+			case "detail":
+				a.goFlow(a.flow.detailBack)
+			}
+			return
+		}
+		if !a.canNavBack() {
 			return
 		}
 		a.navBack()
 		a.markTabs()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, func() {
-		if a.ShowOnboarding || a.ShowSettings || !a.canNavForward() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" || !a.canNavForward() {
 			return
 		}
 		a.navForward()
@@ -1822,7 +1903,7 @@ func (a *App) View() {
 	for i, key := range tabNumKeys {
 		idx := i
 		ui.Shortcut(ui.Cmd, key, func() {
-			if a.ShowOnboarding || a.ShowSettings {
+			if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 				return
 			}
 			p := a.focusedPane()
@@ -1839,7 +1920,7 @@ func (a *App) View() {
 		})
 	}
 	ui.Shortcut(ui.Ctrl, ui.KeyBackquote, func() {
-		if a.ShowOnboarding || a.ShowSettings {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
 			return
 		}
 		if tab := a.activeTab(); tab != nil {
@@ -1874,6 +1955,14 @@ func (a *App) View() {
 		return "workspace:" + loc + ":" + winLoc
 	}
 
+	flowViewKey := func() string {
+		page := a.sig.flowPage.Get()
+		if page == "detail" && a.flow.selected != nil {
+			return page + ":" + a.flow.selected.ID
+		}
+		return page
+	}
+
 	fontKey := func() string {
 		return a.sig.uiFont.Get() + "\x00" + a.sig.monoFont.Get()
 	}
@@ -1888,15 +1977,26 @@ func (a *App) View() {
 				case strings.HasPrefix(mode, "settings:"):
 					a.renderSettingsPage(activePal)
 				default:
-					ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
-						func() { a.renderMainArea(activePal) },
-						func() {
-							ui.Split(a.sig.sidebarWidth,
-								func() { a.renderSidebar(activePal) },
-								func() { a.renderMainArea(activePal) },
-							).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
-						},
-					)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						a.renderFlowRail(activePal)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+							ui.DynamicOn(flowViewKey, func(viewKey string) {
+								if viewKey != "" {
+									a.renderFlowPage(activePal)
+									return
+								}
+								ui.Show(func() bool { return a.sig.sidebarHidden.Get() },
+									func() { a.renderMainArea(activePal) },
+									func() {
+										ui.Split(a.sig.sidebarWidth,
+											func() { a.renderSidebar(activePal) },
+											func() { a.renderMainArea(activePal) },
+										).Reset(defaultSidebarWidth).Style(style.Width(style.Fill), style.Height(style.Fill))
+									},
+								)
+							})
+						})
+					})
 				}
 			})
 
@@ -1949,6 +2049,9 @@ func (a *App) renderToastViewport(pal components.Palette) {
 					case a.sig.showSettings.Get():
 						topPad = 18
 						leftPad = 240
+					case a.sig.flowPage.Get() != "":
+						topPad = 18
+						leftPad = flowRailWidth
 					default:
 						topPad = 96
 						winBounds := a.currentWinBounds()
@@ -1962,7 +2065,9 @@ func (a *App) renderToastViewport(pal components.Palette) {
 							leftPad = max(0, chatBounds.X)
 							rightPad = max(0, winBounds.W-(chatBounds.X+chatBounds.W))
 						} else if !a.sig.sidebarHidden.Get() {
-							leftPad = a.sig.sidebarWidth.Get()
+							leftPad = flowRailWidth + a.sig.sidebarWidth.Get()
+						} else {
+							leftPad = flowRailWidth
 						}
 					}
 					return style.Of(style.Top(topPad), style.Left(leftPad), style.Right(rightPad))
@@ -2204,7 +2309,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 		a.Sync()
 		return
 	}
-	if t == nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
+	if t == nil || t.Team != nil || a.isRemovingWorktree(t) || !a.checkAgentCLI(t.Provider) {
 		return
 	}
 	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
@@ -2411,7 +2516,8 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 			if liveMsg != nil {
 				liveMsg.finishStream()
 			}
-			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true}
+			// Steering adds a reply to the same scheduler turn.
+			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true, flowSplit: liveMsg != nil && liveMsg.flowSplit}
 			t.Messages = append(t.Messages, userMessage, nextReply)
 			t.runningMessage = nextReply
 			t.Status = StatusRunning
@@ -2510,7 +2616,8 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 
 func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) {
 	c := a.uiCtx
-	if t == nil {
+	// Team hosts store the transcript only. Only scheduler-owned threads can run a CLI.
+	if t == nil || t.Team != nil {
 		return
 	}
 	if a.isRemovingWorktree(t) {
@@ -2546,9 +2653,13 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	}
 	user := &Message{
 		ID:          msg.ID,
+		flowSplit:   msg.flowSplit,
 		IsUser:      true,
 		Text:        displayText,
 		Attachments: atts,
+	}
+	if msg.displayGoal != "" {
+		user.Text = msg.displayGoal
 	}
 	if h := msg.handoff; h != nil {
 		// Retries reuse the generated caption but must not repeat the switch marker.
@@ -2574,6 +2685,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	if a.Runner != nil && !t.IsDemo {
 		reply := &Message{
 			handoff:      msg.handoff,
+			flowSplit:    msg.flowSplit,
 			ID:           a.nextID("msg-a"),
 			ThinkingLive: true,
 		}
@@ -2636,8 +2748,9 @@ func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 	}
 	seen := map[string]bool{}
 	var out []existingWorktreeOption
+	owned := a.flowStepThreads(true)
 	for _, th := range a.Threads {
-		if th.RepoID != repoID || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
+		if th.RepoID != repoID || owned[th.ID] || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
 			continue
 		}
 		key := normalizeWorktreeKey(repoID, th.WorktreePath, th.Branch)
@@ -3073,6 +3186,7 @@ func (a *App) simulateBackgroundHook() {
 	}
 	headline := "Run git push -u origin " + target.Branch
 	target.Status = StatusWaiting
+	target.touchActivity()
 	target.Messages = append(target.Messages, &Message{
 		ID:   a.nextID("msg-hook"),
 		Text: a.t("reply.hookPushPrompt"),
@@ -3438,6 +3552,7 @@ func (a *App) deleteSessionOnly(id string) {
 	title := t.displayTitle()
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.ID == id })
 	a.removeThreadFromTabs(id)
+	a.clearFlowThreadRefs(id)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
 	} else if len(a.Threads) == 0 {
@@ -3498,6 +3613,7 @@ func (a *App) forgetWorktree(id string) {
 	})
 	for _, rid := range removedIDs {
 		a.removeThreadFromTabs(rid)
+		a.clearFlowThreadRefs(rid)
 	}
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID
@@ -3520,9 +3636,12 @@ func (a *App) removeRepo(repoID string) {
 	}
 	repoName := repo.Name
 	isDemo := repo.IsDemo
+	belongsToRepo := func(th *Thread) bool {
+		return th.RepoID == repoID || (th.Team != nil && th.Team.RepoID == repoID)
+	}
 	var threads []*Thread
 	for _, thread := range a.Threads {
-		if thread.RepoID == repoID {
+		if belongsToRepo(thread) {
 			threads = append(threads, thread)
 		}
 	}
@@ -3532,7 +3651,7 @@ func (a *App) removeRepo(repoID string) {
 
 	var removedIDs []string
 	for _, th := range a.Threads {
-		if th.RepoID != repoID {
+		if !belongsToRepo(th) {
 			continue
 		}
 		a.closeBackgroundThread(th)
@@ -3547,10 +3666,12 @@ func (a *App) removeRepo(repoID string) {
 		th.closeAgentTUI()
 		removedIDs = append(removedIDs, th.ID)
 	}
-	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool { return x.RepoID == repoID })
+	a.Threads = slices.DeleteFunc(a.Threads, belongsToRepo)
 	for _, tid := range removedIDs {
 		a.removeThreadFromTabs(tid)
+		a.clearFlowThreadRefs(tid)
 	}
+	a.removeFlowsForRepo(repoID)
 	a.Repos = removeRepoByID(a.Repos, repoID)
 	if len(a.Threads) > 0 && a.threadByID(a.ActiveThreadID) == nil {
 		a.ActiveThreadID = a.Threads[0].ID

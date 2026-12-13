@@ -451,7 +451,11 @@ func startACPWithPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
+	// A warm session would retain the preceding turn's expired tool URL.
+	if req.flowURL != "" && pool != nil && !req.ForkSession {
+		pool.CloseThread(req.ThreadID)
+	}
+	pooled := req.flowURL == "" && pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
 	if !pooled && !supportsACPCLISessions(req.Provider) {
 		return startACP(ctx, binPath, cfg, req, onEvent)
 	}
@@ -691,7 +695,7 @@ func startACPWithPool(
 		questions := acpQuestions{ctx: runCtx, emit: emit, write: worker.writeJSON}
 		handlePerm := func(rawID json.RawMessage, rawParams json.RawMessage) {
 			var p acpPermissionParams
-			if err := json.Unmarshal(rawParams, &p); err != nil {
+			if req.Coordinator || json.Unmarshal(rawParams, &p) != nil {
 				_ = worker.writeJSON(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      rawID,
@@ -766,6 +770,7 @@ func startACPWithPool(
 				if err != nil {
 					return err
 				}
+				req.addFlowACP(init)
 				worker.canSteer = req.Provider == ProviderOhMyPi && init.Meta.Steering.Supported
 				emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 			} else {
@@ -803,7 +808,7 @@ func startACPWithPool(
 				targetMode = cfg.ResolveMode(*session, targetMode)
 			}
 			mode := targetMode
-			if !cfg.ModePerTurn && mode == worker.lastMode {
+			if !req.Coordinator && !cfg.ModePerTurn && mode == worker.lastMode {
 				mode = ""
 			}
 			configured := *session

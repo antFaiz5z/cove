@@ -141,107 +141,51 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 }
 
 func (a *App) renderSidebar(pal components.Palette) {
-	c := ui.Current()
-	bar := c.TitleBar()
-
-	hoverActionAnim := ui.Animate(&ui.Transition{
-		Animation: components.AnimFast,
-		Colors:    true,
-		Opacity:   true,
-		Pose:      true,
-	})
-	_ = hoverActionAnim
-
+	bar := ui.Current().TitleBar()
 	ui.Column().Key("sidebar-drawer").Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(pal.Stage),
 		components.SidePanelLeftTransition,
 	).Children(func() {
-		// Unified Orca-style 40px top titlebar strip.
 		ui.Row().DragWindow().Style(
 			s.Height(func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }),
-			s.Padding(func() s.Edges {
-				padL := float32(12)
-				if l := bar.Get().Left; l > 0 {
-					padL = l + 8
-				}
-				return s.Pad(0, 8, 0, padL)
-			}),
-			s.BorderColor(pal.BorderSubtle),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.Gap(6),
-			s.NoShrink(true),
-			s.BorderWidth(0, 0, 1, 0),
+			s.Padding(func() s.Edges { return s.Pad(0, 8, 0, workspaceTitleInset(bar.Get())) }),
+			s.Align(s.Center), s.Gap(6), s.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
-					ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
-				})
+			ui.Show(func() bool { return bar.Get().Left == 0 }, func() {
+				ui.Image(icons.logo).Style(s.Width(20), s.Height(20), s.NoShrink(true))
 				ui.Text("Cove").Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text), s.SingleLine(true))
-				components.IconButton(pal, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).OnClick(func() {
-					a.SidebarHidden = true
-					a.markScreen()
-				})
 			})
 			ui.Dynamic(func() {
 				a.sig.sidebarRev.Get()
 				a.sig.tabsRev.Get()
 				ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					canBack := a.canNavBack()
-					backAttrs := []s.Attr{
-						s.Width(24),
-						s.Height(24),
-						s.Radius(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						components.HoverTransition,
-					}
-					if canBack {
-						backAttrs = append(backAttrs, s.Opacity(1), s.Hover(s.Background(pal.SurfaceHover)), components.PressScale(0.92))
-					} else {
-						backAttrs = append(backAttrs, s.Opacity(0.32))
-					}
-					backBtn := ui.ButtonBase().Key("nav-back").Label(a.t("sidebar.navBack")).Style(backAttrs...).OnClick(func() {
-						if a.canNavBack() {
-							a.navBack()
-							a.Sync()
-						}
-					})
-					backBtn.Children(func() {
-						ui.Icon(icons.arrowLeft).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
-
-					canFwd := a.canNavForward()
-					fwdAttrs := []s.Attr{
-						s.Width(24),
-						s.Height(24),
-						s.Radius(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						components.HoverTransition,
-					}
-					if canFwd {
-						fwdAttrs = append(fwdAttrs, s.Opacity(1), s.Hover(s.Background(pal.SurfaceHover)), components.PressScale(0.92))
-					} else {
-						fwdAttrs = append(fwdAttrs, s.Opacity(0.32))
-					}
-					fwdBtn := ui.ButtonBase().Key("nav-forward").Label(a.t("sidebar.navForward")).Style(fwdAttrs...).OnClick(func() {
-						if a.canNavForward() {
-							a.navForward()
-							a.Sync()
-						}
-					})
-					fwdBtn.Children(func() {
-						ui.Icon(icons.arrowRight).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
+					disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
+					components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
+						Key("nav-back").Disabled(!a.canNavBack()).Style(disabled).
+						OnClick(func() { a.navBack(); a.Sync() })
+					components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
+						Key("nav-forward").Disabled(!a.canNavForward()).Style(disabled).
+						OnClick(func() { a.navForward(); a.Sync() })
 				})
 			})
+			ui.Box().Style(s.Grow(1))
+			components.IconButton(pal, a.t("tab.toggleSidebarLabel"), icons.panelLeft, false).Key("hide-sidebar").OnClick(func() {
+				a.SidebarHidden = true
+				a.markScreen()
+			})
 		})
+		a.renderSidebarContent(pal)
+	})
+}
 
+func (a *App) renderSidebarContent(pal components.Palette) {
+	ui.Column().Key("sidebar-content").Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+		s.Background(pal.Background), s.Radius(14, 0, 0, 0),
+		s.BorderWidth(1, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
+	).Children(func() {
 		// Compact workspace actions (+ Repo / + New) + Search + Status Filter.
 		// Kept retained so typing in SearchInput never resets focus or caret.
 		ui.Column().Style(s.Padding(10, 12, 12, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
@@ -306,12 +250,7 @@ func (a *App) renderSidebar(pal components.Palette) {
 						})
 					}
 				})
-				// Keep the popover anchor mounted when sidebar state refreshes.
-				a.renderQuotaPopover(pal)
-				components.IconButton(pal, a.t("settings.title"), icons.settings, false).OnClick(func() {
-					a.OpenSettings()
-					a.Sync()
-				})
+
 			})
 		})
 	})
@@ -340,6 +279,7 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 	}
 
 	var pinned, quick, projectThreads []*Thread
+	owned := a.flowStepThreads(true)
 	projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
 	byRepo := make(map[string]*sidebarProject, len(a.Repos))
 	for _, repo := range a.Repos {
@@ -350,6 +290,9 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 			continue
 		}
 		project := byRepo[th.RepoID]
+		if q == "" && owned[th.ID] {
+			project = nil
+		}
 		// Bulk disclosure includes worktrees hidden by the status filter.
 		if project != nil && !projectsCollapsed && q == "" {
 			project.hasSessions = true

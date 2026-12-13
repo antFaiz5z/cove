@@ -51,6 +51,10 @@ func (a *App) goalEditorText(tab *ChatTab, t *Thread, draft *ui.Signal[string]) 
 			provider = t.Provider
 		}
 		plain := parts{body: text}
+		// Team prompts are reviewed and dispatched verbatim, including any /goal prefix.
+		if tab.team != nil && tab.team.active() {
+			return plain
+		}
 		if !strings.HasPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "/") {
 			return plain
 		}

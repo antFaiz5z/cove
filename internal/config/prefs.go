@@ -50,6 +50,7 @@ type SavedPlanStep struct {
 }
 
 type SavedUsage struct {
+	UsageSession   string  `json:"usage_session,omitempty"`
 	InputTokens    int     `json:"input_tokens,omitempty"`
 	OutputTokens   int     `json:"output_tokens,omitempty"`
 	CachedTokens   int     `json:"cached_tokens,omitempty"`
@@ -101,6 +102,7 @@ type SavedCI struct {
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
+	FlowSplit         bool               `json:"flow_split,omitempty"`
 	HandoffFrom       string             `json:"handoff_from,omitempty"`
 	HandoffTo         string             `json:"handoff_to,omitempty"`
 	AutoHandoff       bool               `json:"auto_handoff,omitempty"`
@@ -138,6 +140,7 @@ type SavedGoal struct {
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
+	Team         *ChatTeam         `json:"team,omitempty"`
 	Goal         *SavedGoal        `json:"goal,omitempty"`
 	Unread       bool              `json:"unread,omitempty"`
 	ID           string            `json:"id"`
@@ -235,6 +238,10 @@ type SavedSidebar struct {
 
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
+	Teams             []SavedTeam       `json:"teams,omitempty"`
+	AgentRoles        []AgentRole       `json:"agent_roles,omitempty"`
+	FlowWorkers       int               `json:"flow_workers,omitempty"`
+	Flows             []Flow            `json:"flows,omitempty"`
 	Onboarded         bool              `json:"onboarded"`
 	Locale            string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
 	EnabledAgents     []string          `json:"enabled_agents"`

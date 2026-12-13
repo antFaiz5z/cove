@@ -14,9 +14,9 @@ import (
 )
 
 func (a *App) renderQuotaPopover(pal components.Palette) {
-	open := ui.NewSignal(false)
+	open := a.flowPickerOpen("agent-usage")
 	trigger := components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).
-		Key("agent-usage").Style(s.Background(func() s.Color {
+		Key("agent-usage").Tooltip(a.t("quota.shortcut")).Style(s.Background(func() s.Color {
 		if open.Get() {
 			return pal.SurfaceActive
 		}
@@ -25,14 +25,28 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		panel.Key("quota-popover").Style(components.MenuSurface(pal), components.PopoverUpTransition,
 			s.Width(320), s.Padding(12), s.Gap(12)).Children(func() {
-			ui.Text(a.t("quota.title")).Style(s.Padding(0, 4), s.FontSize(14), s.FontWeight(components.WeightMedium),
-				s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.t("quota.title")).Style(s.Padding(0, 4), s.FontSize(14), s.FontWeight(components.WeightMedium),
+					s.LetterSpacing(components.TrackingHeading), s.TextColor(pal.Text))
+
+				ui.Dynamic(func() {
+					a.sig.settingsRev.Get()
+					components.GhostButton(pal, a.t("quota.refresh"), icons.refresh, pal.TextSecondary, false).Key("quota-popover-refresh").Disabled(!a.canRefreshQuota()).OnClick(func() { a.refreshAgentQuotas(true) })
+				})
+			})
 			ui.Dynamic(func() {
 				// Quota polling and tracking changes invalidate the settings and this view.
 				a.sig.settingsRev.Get()
 				if len(a.quota.tracked) == 0 {
-					components.Inset(pal).Style(s.Padding(12)).Children(func() {
+					components.Inset(pal).Style(s.Padding(12), s.Gap(8)).Children(func() {
 						ui.Text(a.t("quota.empty")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+							components.SecondaryButton(pal, a.t("settings.nav.agents"), icons.settings).Key("quota-open-settings").OnClick(func() {
+								open.Set(false)
+								a.SettingsSection = settingsSecAgents
+								a.OpenSettings()
+							})
+						})
 					})
 					return
 				}
@@ -45,7 +59,7 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6, EdgeMargin: 8})
+	}, ui.Placement{Side: ui.SideRight, Align: s.End, Offset: 8, EdgeMargin: 8})
 }
 
 func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {
@@ -68,6 +82,20 @@ func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {
 				ui.Text(model.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				ui.Text(status).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			})
+			if installed && entry != nil && len(entry.reading.Windows) > 0 {
+				used := float64(0)
+				for _, w := range entry.reading.Windows {
+					used = max(used, w.UsedPercent)
+				}
+				color := pal.Success
+				if used >= 80 {
+					color = pal.Warning
+				}
+				if used >= 100 {
+					color = pal.Danger
+				}
+				ui.Text(a.tf("flow.remaining", map[string]any{"percent": max(0, 100-int(math.Round(used)))})).Style(s.TextColor(color), s.FontSize(11), s.NoShrink(true))
+			}
 		})
 		if installed && entry != nil && (len(entry.reading.Windows) > 0 || len(entry.reading.Details) > 0) {
 			components.Divider(pal)
@@ -172,12 +200,17 @@ func (a *App) renderQuotaWindow(pal components.Palette, key string, window agent
 				ui.Text(a.tf("quota.reset", map[string]any{"time": quotaLocalTime(window.ResetsAt)})).
 					Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 			}
-			ui.Text(a.tf("quota.used", map[string]any{"percent": int(math.Round(used))})).
+			usage := a.tf("quota.used", map[string]any{"percent": int(math.Round(used))})
+			if used >= 100 {
+				usage = a.t("flow.exhausted")
+			}
+			ui.Text(usage).
 				Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fill), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 		})
-		ui.Box().Style(s.Width(s.Fill), s.Height(3), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(3), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.Overflow(s.Clip)).Children(func() {
 			if used > 0 {
-				ui.Box().Style(s.Height(3), s.Width(s.Percent(float32(used))), s.Radius(components.RadiusPill), s.Background(fill))
+				pct := float32(min(100.0, max(0.0, used)))
+				ui.Box().Style(s.Height(3), s.Width(s.Percent(pct)), s.Radius(components.RadiusPill), s.Background(fill), ui.Animate(&ui.Transition{Animation: components.AnimSpring, Size: true, Colors: true}))
 			}
 		})
 	})

@@ -85,7 +85,6 @@ func (a *App) renderPRStatus(pal components.Palette, prefix string, t *Thread, p
 }
 
 func (a *App) renderPRPanel(pal components.Palette) {
-	bar := ui.Current().TitleBar()
 	ui.Column().Key("pr-panel").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Surface), components.SidePanelRightTransition).Children(func() {
 		ui.Dynamic(func() {
 			a.sig.diffRev.Get()
@@ -99,8 +98,7 @@ func (a *App) renderPRPanel(pal components.Palette) {
 			}
 			slug, num, _ := git.ParseGitHubPR(p.url)
 			entry := a.prs.entries[p.url]
-			ui.Row().DragWindow().Style(s.Height(func() s.Length { return s.Px(max(float32(40), bar.Get().Height)) }),
-				s.Padding(func() s.Edges { return s.Pad(0, max(float32(12), bar.Get().Right+8), 0, 14) }), s.Gap(4), s.Align(s.Center), s.NoShrink(true),
+			inspectorTitleBar().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle)).Children(func() {
 				ui.Icon(icons.github).Style(s.FontSize(15), s.TextColor(pal.Text))
 				ui.Text(slug).Style(s.FontSize(12), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.Grow(1), s.MinWidth(0))

@@ -30,7 +30,18 @@ func (s CLIStatus) BuildInteractiveCommand(req RunRequest) (InteractiveSpec, err
 	return buildInteractiveCommand(req, s, true)
 }
 
+// Only these interactive CLIs can start with the coordinator restrictions.
+func SupportsCoordinatorTUI(p Provider) bool {
+	return p == ProviderClaude || p == ProviderCodex
+}
+
 func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (InteractiveSpec, error) {
+	if err := req.restrictCoordinator(); err != nil {
+		return InteractiveSpec{}, err
+	}
+	if req.Coordinator && !SupportsCoordinatorTUI(req.Provider) {
+		return InteractiveSpec{}, fmt.Errorf("use the coordinator chat for supervised planning")
+	}
 	bin := BinaryName(req.Provider)
 	execBin := bin
 	if cli.InWSL() {
@@ -111,6 +122,9 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		switch NormalizePermissionMode(ProviderCodex, req.Mode) {
 		case ModeCodexReadOnly:
 			args = append(args, "-s", "read-only")
+			if req.Coordinator {
+				args = append(args, "-a", "never")
+			}
 		case ModeCodexFullAccess:
 			args = append(args, "-s", "danger-full-access")
 		case ModeCodexBypass:
@@ -228,8 +242,7 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 				args = append(args, "--add-dir", d)
 			}
 		}
-		mode := NormalizePermissionMode(ProviderClaude, req.Mode)
-		args = append(args, "--permission-mode", string(mode))
+		args = appendClaudePermissions(args, req)
 	}
 
 	cmd := append([]string{execBin}, args...)

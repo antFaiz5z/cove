@@ -70,6 +70,7 @@ const (
 // ChatTab represents a single open tab inside a ChatPane. When ThreadID is
 // empty, the tab renders the "New Chat / Worktree" composer canvas.
 type ChatTab struct {
+	team              *chatTeam
 	goalExpanded      bool
 	pendingSwitch     *handoffInput
 	edit              *messageEdit
@@ -412,6 +413,7 @@ func (p *ChatPane) threadTabIndex(threadID string) int {
 // openThreadInPane focuses an existing tab for threadID in pane, or replaces
 // an untouched blank tab, or appends a new tab.
 func (a *App) openThreadInPane(p *ChatPane, threadID string) {
+	a.flow.page = ""
 	a.FocusedPane = a.paneIndex(p)
 	a.ActiveThreadID = threadID
 	a.ActiveFileIdx = 0
@@ -477,6 +479,7 @@ func (a *App) openBlankTabInMode(p *ChatPane, mode NewSessionMode) *ChatTab {
 
 // openBlankTab appends and activates a fresh "New Chat" tab inside pane.
 func (a *App) openBlankTab(p *ChatPane) *ChatTab {
+	a.flow.page = ""
 	a.FocusedPane = a.paneIndex(p)
 	tab := a.newBlankTab()
 	p.Tabs = append(p.Tabs, tab)
@@ -702,7 +705,7 @@ func (a *App) markThreadUnreadAuto(th *Thread, persist, publish bool) {
 // tabs currently visible in the foreground while preserving explicit manual
 // "Mark as unread" flags.
 func (a *App) clearAutoUnreadVisibleThreads() {
-	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding {
+	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding || a.flow.page != "" {
 		return
 	}
 	for _, pane := range a.Panes {
@@ -717,7 +720,7 @@ func (a *App) clearAutoUnreadVisibleThreads() {
 }
 
 func (a *App) threadIsVisible(id string) bool {
-	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding {
+	if a.windowActive == nil || !a.windowActive.Get() || a.ShowSettings || a.ShowOnboarding || a.flow.page != "" {
 		return false
 	}
 	for _, pane := range a.Panes {

@@ -565,7 +565,7 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 	if !strings.Contains(gotText, "perm=acceptForSession db=Postgres steer=Keep backwards compatibility") {
 		t.Fatalf("unexpected Codex app-server text: %q", gotText)
 	}
-	if gotUsage == nil || gotUsage.TotalTokens != 3500 || gotUsage.ContextWindow != 272000 || gotUsage.ContextUsed != 1200 {
+	if gotUsage == nil || !gotUsage.SessionTotal || gotUsage.TotalTokens != 3500 || gotUsage.ContextWindow != 272000 || gotUsage.ContextUsed != 1200 {
 		t.Fatalf("expected TotalTokens=3500 ContextUsed=1200 ContextWindow=272000, got %+v", gotUsage)
 	}
 	if gotPlan != 2 {

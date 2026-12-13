@@ -70,6 +70,7 @@ const (
 	EventBackgroundTasks // Replacement snapshot scoped to a live provider run.
 	EventGoal            // Session goal changed or cleared.
 	EventGoalFallback    // Text holds a goal command not sent to the model.
+	EventFlowTool        // Runner-owned, scoped tool invocation.
 )
 
 // SlashCommand describes a slash command available through a CLI agent.
@@ -96,6 +97,8 @@ type PlanStep struct {
 
 // UsageStats reports token accounting and optional USD cost for a turn.
 type UsageStats struct {
+	// SessionTotal marks a cumulative snapshot, as opposed to one turn's usage.
+	SessionTotal   bool `json:",omitempty"`
 	InputTokens    int
 	OutputTokens   int
 	CachedTokens   int
@@ -259,6 +262,10 @@ type RunRequest struct {
 	ThreadID     string
 	MCPServers   []map[string]any
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
+
+	FlowTools   string `json:",omitempty"`
+	flowURL     string
+	Coordinator bool `json:",omitempty"` // Restrict coordinators even when resuming an approved session.
 
 	Environment []string `json:"-"` // Optional inherited environment supplied by the desktop over its private socket.
 
@@ -597,6 +604,23 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 }
 
 func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if req.FlowTools != "" && !cli.InWSL() {
+		closeTools, err := req.openFlowTools(onEvent)
+		if err != nil {
+			return nil, err
+		}
+		handle, err := r.startWithSnapshot(ctx, cli, req, onEvent)
+		if err != nil || handle == nil {
+			closeTools()
+		} else {
+			go func() { <-handle.Done(); closeTools() }()
+		}
+		return handle, err
+	}
+	return r.startWithSnapshot(ctx, cli, req, onEvent)
+}
+
+func (r *ExecRunner) startWithSnapshot(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	if req.HandoffSnapshot != "" {
 		cleanup, err := req.attachHandoffSnapshot()
 		if err != nil {
@@ -614,6 +638,9 @@ func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest
 }
 
 func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if err := req.restrictCoordinator(); err != nil {
+		return nil, err
+	}
 	if cli.InWSL() {
 		var err error
 		req, err = cli.wsl.linuxRequest(ctx, req)

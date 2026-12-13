@@ -240,6 +240,7 @@ type PlanStep struct {
 
 // MessageUsage stores token accounting and optional USD cost for an assistant turn.
 type MessageUsage struct {
+	UsageSession   string
 	InputTokens    int
 	OutputTokens   int
 	CachedTokens   int
@@ -323,6 +324,7 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
+	flowSplit          bool // Scheduler protocol, retained for parsing but never rendered as chat prose.
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool
@@ -407,6 +409,8 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 // QueuedMessage is a pending user prompt waiting to execute once the active
 // agent turn finishes, or ready to interrupt/steer immediately.
 type QueuedMessage struct {
+	displayGoal    string
+	flowSplit      bool
 	handoff        *handoffInput
 	ID             string
 	Text           string
@@ -431,6 +435,7 @@ const (
 // Thread maps an agent conversation (and optional native terminal) to either an
 // isolated Git worktree, a repository's main directory, or a lightweight quick chat.
 type Thread struct {
+	Team              *config.ChatTeam
 	HandoffSource     string
 	HandoffGoal       string
 	cacheGeneration   string
@@ -470,6 +475,7 @@ type Thread struct {
 	Status            ThreadStatus
 	Elapsed           string
 	StartedAt         time.Time
+	lastActivity      time.Time // Runtime-only: updated on turn start, approval/question prompts, and turn completion; not persisted.
 	Pinned            bool
 	IsDemo            bool
 	WorktreeCreating  bool // True while git worktree add is still running on disk
@@ -498,6 +504,24 @@ type Thread struct {
 	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
+}
+
+func (t *Thread) touchActivity() {
+	if t != nil {
+		t.lastActivity = time.Now()
+	}
+}
+
+// activityTime returns the thread's runtime activity timestamp for inbox sorting,
+// falling back to StartedAt when no live event has updated lastActivity yet.
+func (t *Thread) activityTime() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	if !t.lastActivity.IsZero() {
+		return t.lastActivity
+	}
+	return t.StartedAt
 }
 
 func (t *Thread) workspaceMode() WorkspaceMode {

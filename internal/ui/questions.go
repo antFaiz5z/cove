@@ -1035,9 +1035,13 @@ func (t *Thread) pendingQuestionCards(m *Message) []*QuestionCardState {
 }
 
 func (t *Thread) refreshRequestStatus() {
+	prev := t.Status
 	for _, m := range t.Messages {
 		if m.pendingApproval() != nil || m.hasPendingQuestionRPC() {
 			t.Status = StatusWaiting
+			if prev != StatusWaiting {
+				t.touchActivity()
+			}
 			return
 		}
 	}
