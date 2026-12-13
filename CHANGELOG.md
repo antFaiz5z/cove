@@ -4,6 +4,25 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.30.0-beta.1 (2026-12-13)
+
+Changes since `v0.29.1`.
+
+- fix(desktop): keep workflow coordinators in read-only planning
+- fix(ui): auto-scroll workflow member conversation to latest message
+- fix(ui): hide workflow worktrees and enable graph zoom
+- feat(desktop): resume multi-agent workflows after merge conflicts
+- fix(i18n): rename Agents directory first tab to Agents
+- fix(ui): unify empty states across orchestration, agents, diff, and settings
+- fix(ui): polish orchestration interactions, states, and motion
+- docs(desktop): remove orchestration screenshots and image links
+- fix(ui): align toast notifications with workflow pages and left rail
+- fix(desktop): parse quoted check args and populate workflow PR body
+- docs(desktop): show live workflow progress and team acceptance
+- fix(desktop): isolate workflow state and recover interrupted runs
+- feat(desktop): run multi-agent workflows from team chats
+- feat(desktop): add multi-agent orchestration and a unified inbox
+
 ## v0.29.1 (2026-12-13)
 
 Changes since `v0.29.0`.
