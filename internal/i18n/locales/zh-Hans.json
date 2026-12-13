@@ -121,7 +121,7 @@
   "flow.closeMember": "关闭子会话",
   "flow.memberChanges": "变更",
   "flow.planNode": "确认方案",
-  "flow.reviewNode": "集成审查",
+  "flow.reviewNode": "整合审查",
   "flow.chatTab": "对话",
   "flow.finding": "审查发现问题",
   "flow.reviewHint": "{reviewer} 建议修改，交给 {owner} 修复后可重新审查。",

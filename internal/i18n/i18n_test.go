@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -8,13 +9,38 @@ import (
 	"testing"
 )
 
-var placeholderRe = regexp.MustCompile(`\{[a-zA-Z0-9_]+\}`)
+var placeholderRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
 
 func readLocaleMap(t *testing.T, tag string) map[string]string {
 	t.Helper()
 	raw, err := localeFiles.ReadFile("locales/" + tag + ".json")
 	if err != nil {
 		t.Fatalf("read locales/%s.json: %v", tag, err)
+	}
+	// Decode token-by-token first so duplicate keys introduced by merges fail loudly.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		t.Fatalf("locales/%s.json: expected object start, got %v (%v)", tag, tok, err)
+	}
+	seen := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("locales/%s.json: read key: %v", tag, err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			t.Fatalf("locales/%s.json: expected string key, got %T", tag, keyTok)
+		}
+		if _, dup := seen[key]; dup {
+			t.Errorf("duplicate key %q in locales/%s.json", key, tag)
+		}
+		seen[key] = struct{}{}
+		var val any
+		if err := dec.Decode(&val); err != nil {
+			t.Fatalf("locales/%s.json: decode value for %q: %v", tag, key, err)
+		}
 	}
 	var m map[string]string
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -58,6 +84,23 @@ func TestCatalogKeyAndPlaceholderParity(t *testing.T) {
 			gotPh := extractPlaceholders(val)
 			if !slices.Equal(enPh, gotPh) {
 				t.Errorf("placeholder mismatch for key %q in %s.json: en=%v got=%v", k, loc.Tag, enPh, gotPh)
+				continue
+			}
+			// Verify runtime ICU MessageFormat substitution succeeds for every key and locale.
+			if len(enPh) > 0 {
+				args := make(map[string]any, len(enPh))
+				for _, ph := range enPh {
+					name := strings.TrimSuffix(strings.TrimPrefix(ph, "{"), "}")
+					args[name] = "PH_" + name
+				}
+				formatted := Tf(loc.Tag, k, args)
+				for name := range args {
+					if !strings.Contains(formatted, "PH_"+name) {
+						t.Errorf("key %q in %s.json failed to substitute {%s}: %q", k, loc.Tag, name, formatted)
+					}
+				}
+			} else if formatted := T(loc.Tag, k); strings.TrimSpace(formatted) == "" {
+				t.Errorf("key %q in %s.json formatted to empty string", k, loc.Tag)
 			}
 		}
 
