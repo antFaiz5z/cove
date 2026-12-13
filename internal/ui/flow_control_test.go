@@ -689,3 +689,122 @@ func TestFlowBudget(t *testing.T) {
 		t.Fatal("lost usage or review gate", f.State, f.Phase, flowUsage(a, f))
 	}
 }
+
+func TestFlowAutonomy(t *testing.T) {
+	for _, scenario := range []string{"strict", "advance", "budget", "conflict", "check", "dirty"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			runSyntheticGit(t, root, "init", "-b", "main")
+			runSyntheticGit(t, root, "config", "user.name", "Example")
+			runSyntheticGit(t, root, "config", "user.email", "dev@example.test")
+			runSyntheticGit(t, root, "commit", "--allow-empty", "-m", "seed")
+			base := runSyntheticGit(t, root, "rev-parse", "HEAD")
+			a, tt := newHeadlessApp(false, "en")
+			defer a.Close()
+			a.WorktreeRoot = t.TempDir()
+			a.Repos = []Repo{{ID: "repo-sample", Name: "sample", Path: root, BaseBranch: "main"}}
+			runner := make(flowRunner, 6)
+			a.Runner = runner
+			role := config.AgentRole{Provider: "codex"}
+			f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
+			f.Autonomy = "auto_integrate"
+			f.Tasks = []config.FlowTask{{ID: "one", Title: "First", Role: role}}
+			switch scenario {
+			case "strict":
+				f.Autonomy = "strict"
+			case "advance":
+				f.Tasks = append(f.Tasks, config.FlowTask{ID: "two", Title: "Second", Role: role, DependsOn: []string{"one"}})
+			case "conflict":
+				f.Tasks = append(f.Tasks, config.FlowTask{ID: "two", Title: "Second", Role: role})
+			case "budget":
+				f.TokenBudget = 10
+			case "check":
+				f.CheckCommand = "git ls-files --error-unmatch absent"
+			}
+			next := func() flowTurn {
+				t.Helper()
+				frameUntil(t, tt, "dispatch", func() bool { return len(runner) > 0 || flowNeedsAction(f.State) })
+				if len(runner) == 0 {
+					t.Fatal(f.State, f.Error)
+				}
+				return <-runner
+			}
+			finish := func(turn flowTurn, text string) {
+				turn.emit(agent.Event{Kind: agent.EventText, Text: text})
+				turn.emit(agent.Event{Kind: agent.EventDone})
+				tt.Frame()
+			}
+			write := func(dir, value string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, "sample"), []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.startFlow(f, "build")
+			first := next()
+			lead := a.flowCheckout(f, flowPlan).Path
+			write(first.req.WorktreePath, "one")
+			if scenario == "dirty" {
+				write(lead, "local")
+			}
+			if scenario == "budget" {
+				first.emit(agent.Event{Kind: agent.EventUsage, Usage: &agent.UsageStats{TotalTokens: 10}})
+			}
+			finish(first, "result\nCOVE_TASK_DONE")
+			switch scenario {
+			case "advance":
+				second := next()
+				if !f.Tasks[0].Integrated || runSyntheticGit(t, second.req.WorktreePath, "show", "HEAD:sample") != "one" {
+					t.Fatal("missing upstream commit")
+				}
+				finish(second, "result\nCOVE_TASK_DONE")
+				finish(next(), "tests\nCOVE_PASS")
+				finish(next(), "review\nCOVE_PASS")
+			case "conflict":
+				second := next()
+				write(second.req.WorktreePath, "two")
+				finish(second, "result\nCOVE_TASK_DONE")
+			}
+			frameUntil(t, tt, "gate", func() bool { return flowNeedsAction(f.State) || len(runner) > 0 })
+			want := map[string]string{"strict": "integrate", "advance": "accept", "conflict": "conflict", "budget": "paused", "check": "revise", "dirty": "failed"}[scenario]
+			if f.State != want || len(runner) > 0 || !a.hasInboxItems() || runSyntheticGit(t, root, "rev-parse", "HEAD") != base {
+				t.Fatalf("want %s with inbox attention and unchanged main, got %s: %s", want, f.State, f.Error)
+			}
+			if scenario == "strict" || scenario == "budget" || scenario == "dirty" {
+				if runSyntheticGit(t, first.req.WorktreePath, "rev-parse", "HEAD") != base || f.Tasks[0].Integrated {
+					t.Fatal("committed past gate")
+				}
+			}
+		})
+	}
+}
+
+func TestFlowAutonomyRepairGate(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{})
+	f.Autonomy = "auto_integrate"
+	f.State, f.Phase, f.Reviewed = "test", "test", "sample-head"
+	a.finishQuality(f, flowTest, &Message{ID: "finding", Text: "COVE_TEST_FAILED front"})
+	if f.State != "revise" || f.Repairs != 0 || f.RepairOwner != "front" {
+		t.Fatal("test failure bypassed approval", f.State)
+	}
+	th := &Thread{ID: "sample-fix"}
+	f.State, f.Phase = "fix", "fix"
+	f.Steps[flowFix] = config.FlowStep{ThreadID: th.ID, Running: true}
+	a.flowTurnEnded(th, &Message{ID: "fix"})
+	if f.State != "checkpoint" {
+		t.Fatal("repair committed without grant", f.State)
+	}
+
+	approved := &Message{ID: "approved", Usage: &MessageUsage{TotalTokens: 10}}
+	th.Messages = []*Message{approved}
+	a.Threads = append(a.Threads, th)
+	f.State, f.TokenBudget = "fix", 10
+	f.Steps[flowFix] = config.FlowStep{ThreadID: th.ID, Running: true}
+	a.flow.autoFix = map[*config.Flow]repairGrant{f: {head: f.Reviewed, message: approved}}
+	a.flowTurnEnded(th, approved)
+	if f.State != "paused" || f.Phase != "checkpoint" || len(a.flow.autoFix) != 0 {
+		t.Fatal("repair approval survived budget gate", f.State)
+	}
+}
