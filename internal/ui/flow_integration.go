@@ -53,6 +53,8 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 	root := repo.Path
 	target := a.flowCheckout(f, 0)
 	var workers []git.Checkout
+	var workerSteps []int
+	var bases []string
 	wave := readyWorkers(f)
 	if f.State == "checkpoint" {
 		f.Phase = "checkpoint"
@@ -68,6 +70,8 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				return
 			}
 			workers = append(workers, a.flowCheckout(f, i))
+			workerSteps = append(workerSteps, i)
+			bases = append(bases, stepAt(f, i).WorkerBase)
 		}
 		if len(workers) == 0 {
 			return
@@ -119,6 +123,16 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				err = git.IntegrateWithMessages(ctx, target, remaining, messages)
 			}
 		}
+		// Integration commits untracked files. Compare each worker with its
+		// own starting revision so earlier waves never appear in its report.
+		diffs := make([]string, len(workers))
+		if err == nil {
+			for n, w := range workers {
+				if bases[n] != "" {
+					diffs[n] = truncateHeadTail(git.WorkerDiff(ctx, w.Path, bases[n]), flowDepReportLimit)
+				}
+			}
+		}
 		a.runOnUI(func() {
 			if !a.flowInRuns(f) {
 				return
@@ -134,6 +148,9 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 			if err != nil {
 				a.flowFailure(f, err)
 				return
+			}
+			for n, i := range workerSteps {
+				stepAt(f, i).WorkerDiff = diffs[n]
 			}
 			delete(a.flow.deliveryDrafts, f)
 			if len(workers) > 0 && f.Steps[flowFix].ThreadID != "" {

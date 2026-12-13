@@ -1,11 +1,15 @@
 package coveui
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 )
 
@@ -374,5 +378,144 @@ func TestTruncateHeadTailEdgeCases(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "甲乙丙丁") || !strings.HasSuffix(got, "戊己庚辛") {
 		t.Fatalf("CJK head or tail lost: %q", got)
+	}
+}
+
+func TestFlowPromptWorkerChanges(t *testing.T) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "config", "user.name", "Example")
+	runSyntheticGit(t, root, "config", "user.email", "dev@example.test")
+	write := func(dir, name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root, "existing", "before\n")
+	runSyntheticGit(t, root, "add", "existing")
+	runSyntheticGit(t, root, "commit", "-m", "seed")
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	a.Repos = []Repo{{ID: "sample", Name: "sample", Path: root, BaseBranch: "main"}}
+	runner := make(flowRunner, 3)
+	a.Runner = runner
+	role := config.AgentRole{Provider: "codex", Effort: "high"}
+	f := a.newFlow(a.Repos[0], "sample", [4]config.AgentRole{role, role, role, role})
+	f.Tasks = []config.FlowTask{{ID: "a", Title: "first", Role: role}, {ID: "b", Title: "second", Role: role, DependsOn: []string{"a"}}}
+	a.startFlow(f, "build")
+	next := func() flowTurn {
+		frameUntil(t, tt, "worker", func() bool { return len(runner) > 0 || f.Error != "" })
+		if f.Error != "" {
+			t.Fatal(f.Error)
+		}
+		return <-runner
+	}
+	turn := next()
+	if turn.req.Effort != "high" {
+		t.Fatalf("missing role effort: %q", turn.req.Effort)
+	}
+	write(turn.req.WorktreePath, "existing", "after\n")
+	write(turn.req.WorktreePath, "new file", "added\n")
+	turn.emit(agent.Event{Kind: agent.EventText, Text: strings.Repeat("中", 20000) + "结论\nCOVE_TASK_DONE"})
+	turn.emit(agent.Event{Kind: agent.EventDone})
+	frameUntil(t, tt, "integration", func() bool { return f.State == "integrate" })
+	a.integrateFlow(f)
+	prompt := next().req.Prompt
+	for _, part := range []string{"2 files changed", "A\tnew file", "M\texisting", "结论", flowDepTruncated} {
+		if !strings.Contains(prompt, part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+	f.Tasks[0].Step.Result = &config.TaskResult{Summary: "structured summary", VerificationNotes: "verified locally"}
+	prompt = a.flowPrompt(f, firstTask+1)
+	for _, part := range []string{"structured summary", "verified locally", "2 files changed"} {
+		if !strings.Contains(prompt, part) {
+			t.Errorf("missing %q with finish_task", part)
+		}
+	}
+}
+
+func TestFlowPromptScopeAndSkills(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	var role config.AgentRole
+	if err := json.Unmarshal([]byte(`{"provider":"codex","skills":["sample-skill"],"effort":"high"}`), &role); err != nil {
+		t.Fatal(err)
+	}
+	f := a.newFlow(a.Repos[0], "sample", [4]config.AgentRole{role, role, role, role})
+	tasks, err := a.parseTasks(f, `{"tasks":[{"id":"sample","title":"test","role":"front","scope_paths":["src/示例","test/"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Tasks = tasks
+	prompt := a.flowPrompt(f, firstTask)
+	_, scope, ok := strings.Cut(prompt, a.t("flow.scope"))
+	if !ok || !strings.Contains(scope, "src/示例") || !strings.Contains(scope, "test/") || !strings.Contains(prompt, "sample-skill") {
+		t.Fatal(prompt)
+	}
+}
+
+func TestFlowPromptRoleSnapshot(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	r := config.AgentRole{Provider: "codex", Effort: "high", Skills: []string{"original"}}
+	f := a.newFlow(a.Repos[0], "goal", [4]config.AgentRole{r})
+	f.Tasks = []config.FlowTask{{Role: r, ScopePaths: []string{"src"}}}
+	f.Workers = []config.TeamWorker{{Role: r}}
+	f.Tester = &r
+	f.Steps[flowFix].RerunRole = &r
+	snapshot := cloneFlow(f)
+	f.State = "accept"
+	a.editFlow(f, nil)
+	draft := a.flow.draft
+	r.Skills[0] = "edited"
+	f.Tasks[0].ScopePaths[0] = "edited"
+	for _, role := range []config.AgentRole{f.Roles[0], draft.Tasks[0].Role, snapshot.Roles[0], snapshot.Tasks[0].Role, snapshot.Workers[0].Role, *snapshot.Tester, *snapshot.Steps[flowFix].RerunRole} {
+		if role.Skills[0] != "original" || role.Effort != "high" {
+			t.Fatalf("role alias: %+v", role)
+		}
+	}
+	if snapshot.Tasks[0].ScopePaths[0] != "src" {
+		t.Fatal("scope alias")
+	}
+}
+
+func TestFlowPromptLargeWorkerHandoff(t *testing.T) {
+	a, _ := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	f := a.newFlow(a.Repos[0], strings.Repeat("目", flowPromptBudget-3000), [4]config.AgentRole{})
+	f.Phase = "build"
+	f.Tasks = []config.FlowTask{
+		{ID: "one", Title: "上游", Step: config.FlowStep{Done: true, WorkerDiff: "stat-start\n" + strings.Repeat("文", flowDepReportLimit) + "\nA\tnew.go", Result: &config.TaskResult{Summary: "摘要", ChangedFiles: []string{strings.Repeat("改", 4000)}, VerificationNotes: "尾部结论"}}},
+		{ID: "two", Title: "下游", DependsOn: []string{"one"}, ScopePaths: []string{"src/目录", "tests"}}}
+	prompt := a.flowPrompt(f, firstTask+1)
+	if !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > flowPromptBudget {
+		t.Fatal("invalid prompt budget")
+	}
+	for _, part := range []string{"stat-start", "A\tnew.go", "摘要", "尾部结论", flowDepTruncated, a.t("flow.scope") + "\ntwo · 下游\n" + `{"scope_paths":["src/目录","tests"]}`} {
+		if !strings.Contains(prompt, part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+}
+
+func TestFlowPromptLegacyArchive(t *testing.T) {
+	var f config.Flow
+	if err := json.Unmarshal([]byte(`{"tasks":[{"id":"build","title":"sample","role":{"provider":"codex"}}]}`), &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Tasks) != 1 || f.Tasks[0].Role.Provider != "codex" {
+		t.Fatal("lost legacy assignment")
+	}
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"skills", "effort", "scope_paths", "worker_base", "worker_diff"} {
+		if strings.Contains(string(raw), `"`+key+`"`) {
+			t.Errorf("unexpected empty field %s", key)
+		}
 	}
 }

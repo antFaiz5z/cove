@@ -115,7 +115,7 @@ func (a *App) rerunIntegrated(f *config.Flow, i int, role config.AgentRole, note
 		return false
 	}
 	team := confirmedWorkers(f)
-	allowed := len(team) == 0 || slices.ContainsFunc(team, func(w config.TeamWorker) bool { return w.Role == role })
+	allowed := len(team) == 0 || slices.ContainsFunc(team, func(w config.TeamWorker) bool { return w.Role.Equal(role) })
 	if !allowed || a.Runner == nil || !a.canSelectAgent(Provider(role.Provider)) {
 		a.toast(a.t("flow.agentRequired"))
 		return false
@@ -156,7 +156,7 @@ func (a *App) rerunIntegrated(f *config.Flow, i int, role config.AgentRole, note
 			delete(a.flow.autoFix, f)
 			delete(a.flow.deliveryDrafts, f)
 			rememberFlowThread(f, f.Steps[flowFix].ThreadID)
-			f.Steps[flowFix] = config.FlowStep{RerunRole: &role}
+			f.Steps[flowFix] = config.FlowStep{RerunRole: copyTester(&role)}
 			f.RepairOwner, f.Feedback = workerID(f, i), note
 			f.State, f.Phase, f.Error = "fix", "fix", ""
 			f.CheckedSHA, f.Reviewed, f.ReviewedFiles = "", "", nil

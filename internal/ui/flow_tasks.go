@@ -183,6 +183,7 @@ func (a *App) decodeFlowTasks(f *config.Flow, text string, revision bool) ([]con
 	var plan struct {
 		Tasks []struct {
 			ID, Title, Details, Role string
+			ScopePaths               []string `json:"scope_paths"`
 			Depends                  []string `json:"depends_on"`
 		}
 	}
@@ -222,7 +223,7 @@ func (a *App) decodeFlowTasks(f *config.Flow, text string, revision bool) ([]con
 		if details := strings.TrimSpace(item.Details); title != "" && details != "" {
 			title += " — " + details
 		}
-		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: title, DependsOn: deps, Role: role})
+		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: title, DependsOn: deps, ScopePaths: item.ScopePaths, Role: role.Clone()})
 	}
 	if !revision && !validPlan(tasks) {
 		return nil, invalid
@@ -311,7 +312,7 @@ func (a *App) taskContract(f *config.Flow) string {
 	}
 	roles, _ := json.Marshal(names)
 	example := workers[0].ID
-	return "For dispatch_tasks use the following structure. If the tool is unavailable, reply using this format.\n" + a.t("flow.instruction.split") + "\nrole = " + string(roles) + "\n" + fmt.Sprintf(`{"tasks":[{"id":"task1","title":"...","details":"...","role":%q,"depends_on":[]}]}`, example)
+	return "For dispatch_tasks use the following structure. If the tool is unavailable, reply using this format.\n" + a.t("flow.instruction.split") + "\nrole = " + string(roles) + "\n" + fmt.Sprintf(`{"tasks":[{"id":"task1","title":"...","details":"...","role":%q,"depends_on":[],"scope_paths":[]}]}`, example)
 }
 
 func taskSummary(f *config.Flow) string {

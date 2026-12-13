@@ -1,15 +1,31 @@
 package config
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 // AgentRole is copied into an orchestration so later edits to the library do
 // not silently change the instructions or model of a running task.
 type AgentRole struct {
-	ID       string `json:"id,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Provider string `json:"provider"`
-	Model    string `json:"model,omitempty"`
-	Prompt   string `json:"prompt,omitempty"`
+	ID       string   `json:"id,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Provider string   `json:"provider"`
+	Model    string   `json:"model,omitempty"`
+	Effort   string   `json:"effort,omitempty"`
+	Skills   []string `json:"skills,omitempty"`
+	Prompt   string   `json:"prompt,omitempty"`
+}
+
+func (r AgentRole) Equal(other AgentRole) bool {
+	return r.ID == other.ID && r.Name == other.Name && r.Provider == other.Provider &&
+		r.Model == other.Model && r.Prompt == other.Prompt &&
+		r.Effort == other.Effort && slices.Equal(r.Skills, other.Skills)
+}
+
+func (r AgentRole) Clone() AgentRole {
+	r.Skills = slices.Clone(r.Skills)
+	return r
 }
 
 // SavedTeam contains reusable assignments only. Project and execution state
@@ -49,6 +65,8 @@ type TaskResult struct {
 }
 
 type FlowStep struct {
+	WorkerBase   string      `json:"worker_base,omitempty"`
+	WorkerDiff   string      `json:"worker_diff,omitempty"`
 	CheckFailure string      `json:"check_failure,omitempty"`
 	Result       *TaskResult `json:"result,omitempty"` // Immutable after successful turn completion.
 	RerunRole    *AgentRole  `json:"rerun_role,omitempty"`
@@ -67,6 +85,7 @@ type FlowStep struct {
 }
 
 type FlowTask struct {
+	ScopePaths   []string  `json:"scope_paths,omitempty"`
 	CheckCommand string    `json:"check_command,omitempty"`
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`

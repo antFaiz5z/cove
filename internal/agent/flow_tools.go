@@ -54,7 +54,7 @@ func flowToolList(mode string) []map[string]any {
 			key = "tasks"
 			text := map[string]string{"type": "string"}
 			task := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id", "title", "role", "depends_on"}, "properties": map[string]any{
-				"id": text, "title": text, "details": text, "role": text, "depends_on": map[string]any{"type": "array", "items": text},
+				"id": text, "title": text, "details": text, "role": text, "scope_paths": map[string]any{"type": "array", "items": text}, "depends_on": map[string]any{"type": "array", "items": text},
 			}}
 			value = map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": task}
 		}

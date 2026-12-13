@@ -199,3 +199,29 @@ func ChangedFileCount(ctx context.Context, root, base, head string) (int, error)
 	}
 	return strings.Count(out, "\x00"), nil
 }
+
+// WorkerDiff is optional handoff context. A missing revision must not undo
+// a successful integration or substitute a different baseline.
+func WorkerDiff(ctx context.Context, path, base string) string {
+	if base == "" {
+		return ""
+	}
+	diff := func(args ...string) string {
+		flags := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv"}
+		flags = append(flags, args...)
+		out, err := runGit(ctx, path, append(flags, "--end-of-options", base, "HEAD", "--")...)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSuffix(out, "\n")
+	}
+	stat := diff("--stat")
+	if stat == "" {
+		return ""
+	}
+	files := diff("--name-status", "--diff-filter=AM", "--no-renames")
+	if files == "" {
+		return stat
+	}
+	return stat + "\n" + files
+}

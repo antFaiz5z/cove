@@ -40,6 +40,10 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 			parts[1] = ""
 		}
 	}
+	if len(role.Skills) > 0 {
+		data, _ := json.Marshal(map[string][]string{"skills": role.Skills})
+		parts = append(parts, string(data))
+	}
 	if assignment >= firstTask {
 		parts[2] = a.t("flow.reference") + "\n" + f.Goal
 	}
@@ -119,6 +123,10 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	scope := ""
 	if assignment >= firstTask {
 		scope = a.t("flow.scope") + "\n" + stepTitle(a, f, assignment)
+		if paths := f.Tasks[assignment-firstTask].ScopePaths; len(paths) > 0 {
+			data, _ := json.Marshal(map[string][]string{"scope_paths": paths})
+			scope += "\n" + string(data)
+		}
 	} else if i == flowTest || i == flowReview {
 		marker := "COVE_REVISE"
 		if i == flowTest {
@@ -126,30 +134,46 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		}
 		scope = a.t("flow.verdict") + "\n" + marker
 	}
+	var suffix []string
+	// Keep the approved assignment last and untruncated. A sibling's instructions are not this worker's scope.
+	if scope != "" {
+		suffix = append(suffix, scope)
+	}
+	if i == flowPlan {
+		suffix = append(suffix, a.coordinatorBrief(f))
+	}
+	if f.Phase == "build" {
+		suffix = append(suffix, "Only when complete, call finish_task with summary, changed_files and verification_notes if available. Otherwise give a short report ending with this standalone line:\n"+taskReceipt)
+	} else if needsTaskReceipt(f.Phase) {
+		suffix = append(suffix, "If blocked or unfinished, explain why and omit the marker. Only when this step is complete, give a short report and end it with this exact standalone line:\n"+taskReceipt)
+	}
 	type depReport struct {
-		title string
-		text  string
+		title, diff, text string
 	}
 	var reports []depReport
 	for _, j := range deps {
 		if stepAt(f, j).Skipped {
 			continue
 		}
-		if step := stepAt(f, j); step.Done && step.Result != nil {
+		step := stepAt(f, j)
+		var body string
+		if step.Done && step.Result != nil {
 			data, _ := json.Marshal(step.Result)
-			reports = append(reports, depReport{title: stepTitle(a, f, j), text: string(data)})
-			continue
-		}
-		if th := a.threadByID(stepAt(f, j).ThreadID); th != nil {
+			body = string(data)
+		} else if th := a.threadByID(step.ThreadID); th != nil {
 			for k := len(th.Messages) - 1; k >= 0; k-- {
-				if m := th.Messages[k]; !m.IsUser && !m.flowSplit && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
-					reports = append(reports, depReport{
-						title: stepTitle(a, f, j),
-						text:  m.Text,
-					})
+				if m := th.Messages[k]; !m.IsUser && !m.flowSplit && m.Text != "" && (step.ReportID == "" || step.ReportID == m.ID) {
+					body = m.Text
 					break
 				}
 			}
+		}
+		diff := ""
+		if step.Done {
+			diff = step.WorkerDiff
+		}
+		if body != "" || diff != "" {
+			reports = append(reports, depReport{title: stepTitle(a, f, j), diff: diff, text: body})
 		}
 	}
 	if len(reports) > 0 {
@@ -162,8 +186,8 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 			}
 			used += utf8.RuneCountInString(p)
 		}
-		if scope != "" {
-			used += 2 + utf8.RuneCountInString(scope)
+		for _, part := range suffix {
+			used += 2 + utf8.RuneCountInString(part)
 		}
 		for _, rep := range reports {
 			used += 2 + utf8.RuneCountInString(rep.title) + 1
@@ -173,22 +197,25 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 			perDep = min(remaining/len(reports), flowDepReportLimit)
 		}
 		for _, rep := range reports {
-			parts = append(parts, rep.title+"\n"+formatDepReport(rep.text, perDep))
+			parts = append(parts, rep.title+"\n"+formatWorkerReport(rep.diff, rep.text, perDep))
 		}
 	}
-	// Keep the approved assignment last and untruncated. A sibling's instructions are not this worker's scope.
-	if scope != "" {
-		parts = append(parts, scope)
-	}
-	if i == flowPlan {
-		parts = append(parts, a.coordinatorBrief(f))
-	}
-	if f.Phase == "build" {
-		parts = append(parts, "Only when complete, call finish_task with summary, changed_files and verification_notes if available. Otherwise give a short report ending with this standalone line:\n"+taskReceipt)
-	} else if needsTaskReceipt(f.Phase) {
-		parts = append(parts, "If blocked or unfinished, explain why and omit the marker. Only when this step is complete, give a short report and end it with this exact standalone line:\n"+taskReceipt)
-	}
+	parts = append(parts, suffix...)
 	return strings.Join(parts, "\n\n")
+}
+
+func formatWorkerReport(diff, text string, budget int) string {
+	if diff == "" || text == "" {
+		return formatDepReport(diff+text, budget)
+	}
+	if budget < 2*flowDepMinReport+1 {
+		return formatDepReport(diff+"\n"+text, budget)
+	}
+	// Preserve both the file list at the end of the diff and the summary at
+	// the start of finish_task. Either part can use the other's spare budget.
+	available := budget - 1
+	diffBudget := min(utf8.RuneCountInString(diff), max(available/2, available-utf8.RuneCountInString(text)))
+	return formatDepReport(diff, diffBudget) + "\n" + formatDepReport(text, available-diffBudget)
 }
 
 func formatDepReport(text string, budget int) string {

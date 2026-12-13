@@ -281,8 +281,8 @@ func (a *App) scheduleBatch(f *config.Flow) {
 		ctx := a.flowCtx()
 		go func() {
 			var err error
+			var start string
 			if needsCreate {
-				var start string
 				start, err = leadTree.CleanHead(ctx)
 				if err == nil {
 					tree.Branch, tree.Path, _, err = git.CreateWorktree(ctx, root, tree.Path, tree.Branch, start, setup)
@@ -298,6 +298,7 @@ func (a *App) scheduleBatch(f *config.Flow) {
 				delete(a.flow.launches, s)
 				var th *Thread
 				if needsCreate && err == nil {
+					s.WorkerBase = start
 					th = a.flowThread(f, i, tree)
 				} else {
 					th = a.threadByID(s.ThreadID)

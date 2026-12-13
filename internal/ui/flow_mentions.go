@@ -34,7 +34,7 @@ func (a *App) teamSuggestions(query string, workers []config.TeamWorker) []teamS
 	}
 	roles := make([]config.AgentRole, 0, len(workers)+len(a.flow.roles))
 	for _, w := range workers {
-		if w.Role.Name != "" && !slices.Contains(roles, w.Role) {
+		if w.Role.Name != "" && !slices.ContainsFunc(roles, w.Role.Equal) {
 			roles = append(roles, w.Role)
 		}
 	}

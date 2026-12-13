@@ -226,10 +226,10 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 		d = cloneFlow(original)
 		if d.State != "draft" && d.State != "pending" {
 			// Copy the plan and its assignments, never progress, branch or PR identity.
-			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, CheckCommand: d.CheckCommand, CheckCommands: d.CheckCommands, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
-			for _, task := range original.Tasks {
-				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, CheckCommand: task.CheckCommand, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
-
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, Tasks: d.Tasks, CheckCommand: d.CheckCommand, CheckCommands: d.CheckCommands, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			for i := range d.Tasks {
+				d.Tasks[i].Step = config.FlowStep{}
+				d.Tasks[i].Integrated = false
 			}
 		}
 	} else {
@@ -274,7 +274,7 @@ func (a *App) pickFlowRole(p components.Palette, key string, slot *config.AgentR
 	if id == "" {
 		id = slot.Provider
 	}
-	if slot.ID != "" && slot.Name != "" && !slices.Contains(a.flow.roles, *slot) {
+	if slot.ID != "" && slot.Name != "" && !slices.ContainsFunc(a.flow.roles, slot.Equal) {
 		id = slot.Name + " · " + modelLabelFor(Provider(slot.Provider))
 	}
 	if strings.HasPrefix(key, "reassign-") {
@@ -287,7 +287,7 @@ func (a *App) pickFlowRole(p components.Palette, key string, slot *config.AgentR
 		*slot = config.AgentRole{Provider: v, Model: a.DefaultModels[Provider(v)]}
 		for _, r := range a.flow.roles {
 			if r.ID == v {
-				*slot = r
+				*slot = r.Clone()
 			}
 		}
 		if onPick != nil {
@@ -310,7 +310,7 @@ func (a *App) pickWorkerRole(p components.Palette, key string, slot *config.Agen
 	var options []flowOption
 	for _, w := range workers {
 		options = append(options, flowOption{w.ID, a.workerName(w) + " · " + providerDisplayName(Provider(w.Role.Provider))})
-		if w.Role == *slot {
+		if w.Role.Equal(*slot) {
 			id = w.ID
 		}
 	}
@@ -320,7 +320,7 @@ func (a *App) pickWorkerRole(p components.Palette, key string, slot *config.Agen
 	a.flowPicker(p, key, id, options, func(v string) {
 		for _, w := range workers {
 			if w.ID == v {
-				*slot = w.Role
+				*slot = w.Role.Clone()
 				if onPick != nil {
 					onPick()
 				}
@@ -516,11 +516,11 @@ func (a *App) submitFlow(state string) {
 	f.CheckCommands = slices.Clone(d.CheckCommands)
 	f.RepoID = repo.ID
 	f.Base = d.Base
-	f.Roles = d.Roles
+	f.Roles = cloneRoles(d.Roles)
 	f.TeamName, f.TeamInstructions = d.TeamName, d.TeamInstructions
-	f.Workers = slices.Clone(d.Workers)
+	f.Workers = cloneWorkers(d.Workers)
 	f.Tester = copyTester(d.Tester)
-	f.Tasks = d.Tasks
+	f.Tasks = cloneTasks(d.Tasks)
 	f.Source = d.Source
 	w.filter = ""
 	w.project = ""

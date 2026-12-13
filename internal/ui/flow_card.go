@@ -57,7 +57,7 @@ func (a *App) planSummary(f *config.Flow) string {
 	var unused []string
 	for _, w := range planWorkers(f) {
 		// A role can fill several slots. Saved tasks carry the role snapshot.
-		if w.Role.Provider == "" || slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Role == w.Role }) {
+		if w.Role.Provider == "" || slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Role.Equal(w.Role) }) {
 			continue
 		}
 		name := w.Role.Name
