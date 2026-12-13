@@ -25,10 +25,17 @@ type replyProse struct {
 	questionEnd   int
 }
 
-func (m *Message) activityGroups(reply replyProse) []activityGroup {
+func (m *Message) activityGroups(reply replyProse, hideHooks bool) []activityGroup {
 	var items []*ToolCallItem
 	if m.Tools != nil {
 		items = m.Tools.Items
+	}
+	if hideHooks {
+		// Filter before grouping so hidden hook rows neither create groups nor
+		// split the surrounding prose segments.
+		items = slices.DeleteFunc(slices.Clone(items), func(item *ToolCallItem) bool {
+			return hookName(item) != ""
+		})
 	}
 	// A question and the next tool can have identical byte offsets. Preserve
 	// their arrival order even when no prose separates them.

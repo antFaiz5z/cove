@@ -22,9 +22,10 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	}
 
 	want := Preferences{
-		Onboarded:     true,
-		Locale:        "zh-Hans",
-		EnabledAgents: []string{"claude", "antigravity"},
+		Onboarded:      true,
+		Locale:         "zh-Hans",
+		EnabledAgents:  []string{"claude", "antigravity"},
+		HideHookOutput: true,
 		DefaultModes: map[string]string{
 			"claude":      "plan",
 			"antigravity": "bypass",
@@ -61,6 +62,9 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	}
 	if !loaded.Onboarded || loaded.Locale != "zh-Hans" || !slices.Equal(loaded.EnabledAgents, want.EnabledAgents) {
 		t.Fatalf("loaded prefs mismatch: got %+v want %+v", loaded, want)
+	}
+	if !loaded.HideHookOutput {
+		t.Fatal("expected HideHookOutput to persist across save/load")
 	}
 	if loaded.DefaultModes["claude"] != "plan" || loaded.DefaultModes["antigravity"] != "bypass" {
 		t.Fatalf("expected persisted DefaultModes, got %+v", loaded.DefaultModes)

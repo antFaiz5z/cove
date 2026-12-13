@@ -159,7 +159,7 @@ func TestPiRecoveredActivitySamePosition(t *testing.T) {
 	want := []string{"reasoning", "file", "status"}
 	assertOrder := func(msg *Message) {
 		t.Helper()
-		groups := msg.activityGroups(replyProse{before: msg.Text})
+		groups := msg.activityGroups(replyProse{before: msg.Text}, false)
 		if len(groups) != 1 {
 			t.Fatalf("expected one activity group, got %+v", groups)
 		}

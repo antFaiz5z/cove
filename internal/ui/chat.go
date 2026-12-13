@@ -1864,7 +1864,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		})
 		groups := ui.NewMemoFunc(func() []activityGroup {
 			a.trackChat(&m.activityRev)
-			return m.activityGroups(prose.Get())
+			return m.activityGroups(prose.Get(), a.HideHookOutput)
 		}, func(a, b []activityGroup) bool {
 			return slices.EqualFunc(a, b, func(a, b activityGroup) bool {
 				return a.prose == b.prose && a.end == b.end && a.card == b.card && a.question == b.question &&
@@ -2404,7 +2404,7 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 		if m.Tools == nil {
 			return nil
 		}
-		return m.Tools.Items
+		return a.visibleToolItems(m.Tools.Items)
 	}
 	hasTools := ui.NewMemo(func() bool {
 		a.trackChat(&m.activityRev)
@@ -2465,7 +2465,9 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 		ui.Show(expanded, func() {
 			ui.Show(hasTools, func() {
 				a.renderToolGroup(pal, pane, t, m, m.Tools.ID, func() ToolCallGroup {
-					return *m.Tools
+					g := *m.Tools
+					g.Items = a.visibleToolItems(g.Items)
+					return g
 				}, func() { m.Tools.Open = !m.Tools.Open }, legacyReasoning, func() bool { return m.ThinkingLive })
 			}, func() {
 				ui.Show(func() bool {
@@ -2611,6 +2613,18 @@ func hookName(item *ToolCallItem) string {
 		return name
 	}
 	return ""
+}
+
+// visibleToolItems drops hook run rows from a render-time view of items when
+// the user hides hook output. The rows stay in the model so toggling the
+// setting back restores them without reloading the thread.
+func (a *App) visibleToolItems(items []*ToolCallItem) []*ToolCallItem {
+	if !a.HideHookOutput {
+		return items
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(item *ToolCallItem) bool {
+		return hookName(item) != ""
+	})
 }
 
 func (a *App) renderToolRail(pal components.Palette, pane *ChatPane, t *Thread, m *Message, items func() []*ToolCallItem) {

@@ -21,6 +21,7 @@ const (
 	settingsSecWorktrees     = 3
 	settingsSecNotifications = 4
 	settingsSecRemote        = 5
+	settingsSecChat          = 6
 )
 
 func (a *App) closeSettings() {
@@ -155,6 +156,7 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 					{settingsSecAgents, "settings.nav.agents", icons.terminal},
 					{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
 					{settingsSecRemote, "settings.nav.remote", icons.globe},
+					{settingsSecChat, "settings.nav.chat", icons.chatIcon},
 					{settingsSecNotifications, "settings.nav.notifications", icons.bell},
 				}
 				for _, item := range items {
@@ -221,6 +223,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							}
 							if showSec(settingsSecRemote) {
 								if a.renderSettingsRemote(pal, q) {
+									matchedAny = true
+								}
+							}
+							if showSec(settingsSecChat) {
+								if a.renderSettingsChat(pal, q) {
 									matchedAny = true
 								}
 							}
@@ -1562,6 +1569,34 @@ func (a *App) claudeHookSnippet() string {
     }]
   }
 }`
+}
+
+func (a *App) renderSettingsChat(pal components.Palette, q string) bool {
+	shT, shD := a.t("settings.chat.showHookOutput"), a.t("settings.chat.showHookOutputDesc")
+
+	sSh := matchesQuery(q, shT, shD, "hook", "output", "runs", "chat", "reply")
+	if !sSh {
+		return false
+	}
+
+	ui.Column().Key("sec-chat").Style(s.Width(s.Fill)).Children(func() {
+		renderSettingsSectionHeader(pal, a.t("settings.nav.chat"), a.t("settings.chat.subtitle"))
+
+		if sSh {
+			components.SettingRow(pal, shT, shD, func() {
+				showSig := ui.NewSignal(!a.HideHookOutput)
+				components.Switch(pal, "sw-show-hook-output", showSig, "Toggle "+shT, func(on bool) {
+					if a.HideHookOutput == !on {
+						return
+					}
+					a.HideHookOutput = !on
+					a.savePreferences()
+					a.markChat()
+				})
+			})
+		}
+	})
+	return true
 }
 
 func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool {

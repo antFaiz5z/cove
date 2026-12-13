@@ -144,6 +144,7 @@ type App struct {
 	NotifyApproval    bool
 	NotifyComplete    bool
 	HookPort          string
+	HideHookOutput    bool
 	BackgroundRuns    bool
 	MobileSyncEnabled bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
@@ -360,6 +361,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.NotifyApproval = p.NotifyApproval
 	a.NotifyComplete = p.NotifyComplete
 	a.HookPort = p.HookPort
+	a.HideHookOutput = p.HideHookOutput
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
 	a.BackgroundRuns = p.BackgroundRuns == nil || *p.BackgroundRuns
@@ -1092,6 +1094,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		NotifyApproval:    a.NotifyApproval,
 		NotifyComplete:    a.NotifyComplete,
 		HookPort:          a.HookPort,
+		HideHookOutput:    a.HideHookOutput,
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
 		BackgroundRuns:    &backgroundRuns,

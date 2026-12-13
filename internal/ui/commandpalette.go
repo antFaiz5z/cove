@@ -327,6 +327,7 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 		{settingsSecAppearance, "appearance", "settings.nav.appearance", icons.paletteIcon},
 		{settingsSecAgents, "agents", "settings.nav.agents", icons.wrench},
 		{settingsSecWorktrees, "worktrees", "settings.nav.worktrees", icons.branch},
+		{settingsSecChat, "chat", "settings.nav.chat", icons.chatIcon},
 		{settingsSecNotifications, "notifications", "settings.nav.notifications", icons.bell},
 	}
 	for _, sec := range sections {

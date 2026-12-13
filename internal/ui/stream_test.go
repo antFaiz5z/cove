@@ -2145,3 +2145,90 @@ func TestAgentStartFailureRecordsOriginalError(t *testing.T) {
 		t.Fatalf("outcome=%q lastError=%q text=%q", msg.outcome, msg.lastError, msg.Text)
 	}
 }
+
+func TestHideHookOutputSettingHidesHookRows(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.Provider = ProviderCodex
+	msg := &Message{ID: "synthetic-turn", WorkOpen: true}
+	th.Messages = []*Message{msg}
+	th.Status = StatusReady
+	a.Sync()
+	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "codex-hook-1", ToolKind: "status", ToolLabel: "PreToolUse · sample",
+		ToolHookName: "PreToolUse", ToolTarget: "/mock/hooks.json", ToolDetail: "Synthetic hook output"})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "plain-status", ToolKind: "status", ToolLabel: "Context compacted"})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "command", ToolKind: "command", ToolLabel: "Run sample"})
+	tester.Frame()
+	hasRow := func(label string) bool {
+		return slices.ContainsFunc(tester.AccessAll(), func(node ui.AccessInfo) bool {
+			return node.Role == ui.RoleButton && node.Name == label
+		})
+	}
+	hookRow, plainStatusRow, commandRow := "PreToolUse · sample", "Context compacted", "Ran sample"
+	if !hasRow(hookRow) || !hasRow(plainStatusRow) || !hasRow(commandRow) {
+		t.Fatalf("hook, status, and command rows should all be visible by default (hook=%v status=%v command=%v)",
+			hasRow(hookRow), hasRow(plainStatusRow), hasRow(commandRow))
+	}
+
+	// Hiding hook output removes only hook rows; other status rows stay.
+	a.HideHookOutput = true
+	a.markChat()
+	tester.Frame()
+	if hasRow(hookRow) || tester.HasText("Synthetic hook output") {
+		t.Fatal("hook rows should be hidden when HideHookOutput is set")
+	}
+	if !hasRow(plainStatusRow) || !hasRow(commandRow) {
+		t.Fatalf("non-hook status and command rows must stay visible (status=%v command=%v)",
+			hasRow(plainStatusRow), hasRow(commandRow))
+	}
+
+	// Toggling the setting back restores the rows without reloading the thread.
+	a.HideHookOutput = false
+	a.markChat()
+	tester.Frame()
+	if !hasRow(hookRow) || !hasRow(plainStatusRow) || !hasRow(commandRow) {
+		t.Fatalf("hook rows should return when the setting is turned back on (hook=%v status=%v command=%v)",
+			hasRow(hookRow), hasRow(plainStatusRow), hasRow(commandRow))
+	}
+}
+
+func TestHideHookOutputSettingSwitchPersists(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	a.PrefsPath = prefsPath
+
+	a.OpenSettings()
+	tester.Frame()
+	if err := tester.Click("Chat"); err != nil {
+		t.Fatalf("open Chat settings section: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-show-hook-output-en.png"), tester.Image())
+	}
+	if err := tester.Click("Toggle Show hook output"); err != nil {
+		t.Fatalf("toggle show-hook-output switch off: %v", err)
+	}
+	if !a.HideHookOutput {
+		t.Fatal("expected HideHookOutput=true after toggling the switch off")
+	}
+	saved, err := config.Load(prefsPath)
+	if err != nil || !saved.HideHookOutput {
+		t.Fatalf("expected HideHookOutput persisted, got %+v err=%v", saved, err)
+	}
+
+	if err := tester.Click("Toggle Show hook output"); err != nil {
+		t.Fatalf("toggle show-hook-output switch back on: %v", err)
+	}
+	if a.HideHookOutput {
+		t.Fatal("expected HideHookOutput=false after toggling the switch back on")
+	}
+	saved, err = config.Load(prefsPath)
+	if err != nil || saved.HideHookOutput {
+		t.Fatalf("expected HideHookOutput cleared after re-enabling, got %+v err=%v", saved, err)
+	}
+}

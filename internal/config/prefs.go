@@ -270,6 +270,7 @@ type Preferences struct {
 	NotifyApproval    bool              `json:"notify_approval"`
 	NotifyComplete    bool              `json:"notify_complete"`
 	HookPort          string            `json:"hook_port,omitempty"`
+	HideHookOutput    bool              `json:"hide_hook_output,omitempty"`
 	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
