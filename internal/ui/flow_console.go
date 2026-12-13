@@ -24,6 +24,10 @@ type flowConsole struct {
 	rerun                                               flowRerunDialog
 	run                                                 *config.Flow
 	zoom                                                *ui.Signal[float32]
+	graphScroll                                         *ui.ScrollState
+	graphViewWidth                                      float32
+	hoveredNode                                         *ui.Signal[int]
+	fitGraph                                            func()
 	editing                                             *ui.Signal[bool]
 	view, member, tab                                   *ui.Signal[int]
 	open, activity, autoFix, request, options, goalOpen *ui.Signal[bool]
@@ -35,6 +39,20 @@ type flowConsole struct {
 	pane                                                *ChatPane
 	drafts                                              map[int]*ui.Signal[string]
 	convScrolls                                         map[string]*convScrollState
+}
+
+func (c *flowConsole) ensureGraphScroll() *ui.ScrollState {
+	if c.graphScroll == nil {
+		c.graphScroll = ui.NewScrollState()
+	}
+	return c.graphScroll
+}
+
+func (c *flowConsole) ensureHoveredNode() *ui.Signal[int] {
+	if c.hoveredNode == nil {
+		c.hoveredNode = ui.NewSignal(-1)
+	}
+	return c.hoveredNode
 }
 
 func (c *flowConsole) scrollFor(slug string) *convScrollState {
@@ -54,9 +72,11 @@ func (c *flowConsole) scrollFor(slug string) *convScrollState {
 
 func newFlowConsole(f *config.Flow, i int) *flowConsole {
 	c := &flowConsole{
-		run:  f,
-		zoom: ui.NewSignal(float32(1)),
-		view: ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
+		run:         f,
+		zoom:        ui.NewSignal(float32(1)),
+		graphScroll: ui.NewScrollState(),
+		hoveredNode: ui.NewSignal(-1),
+		view:        ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
 		goalOpen: ui.NewSignal(false), options: ui.NewSignal(false), activity: ui.NewSignal(false), autoFix: ui.NewSignal(false), request: ui.NewSignal(false),
 		feedback: ui.NewSignal(f.Feedback), scope: "detail-" + f.ID, drafts: make(map[int]*ui.Signal[string]),
 	}
@@ -152,9 +172,72 @@ func flowLevels(f *config.Flow) [][]int {
 			}
 			n += len(ready)
 		}
+		// Keep cyclic or dangling-dependency tasks visible in a fallback level
+		// instead of silently dropping them from the DAG.
+		var remaining []int
+		for i := range probe.Tasks {
+			if !probe.Tasks[i].Integrated {
+				remaining = append(remaining, firstTask+i)
+			}
+		}
+		if len(remaining) > 0 {
+			levels = append(levels, remaining)
+		}
 	}
 	levels = append(levels, []int{flowReview})
+	orderFlowLevels(f, levels)
 	return levels
+}
+
+// orderFlowLevels applies a stable single-pass barycenter sort per worker level
+// so tasks align vertically with their predecessors and minimize edge crossings.
+func orderFlowLevels(f *config.Flow, levels [][]int) {
+	if len(levels) <= 3 || len(f.Tasks) == 0 {
+		return
+	}
+	pos := map[int]float32{flowPlan: 0.5}
+	for lv := 1; lv < len(levels)-1; lv++ {
+		level := levels[lv]
+		if lv > 1 && len(level) > 1 {
+			score := make(map[int]float32, len(level))
+			for row, idx := range level {
+				var sum float32
+				var count int
+				if idx >= firstTask && idx-firstTask < len(f.Tasks) {
+					for _, dep := range f.Tasks[idx-firstTask].DependsOn {
+						if p, ok := pos[ownerIndex(f, dep)]; ok {
+							sum += p
+							count++
+						}
+					}
+				}
+				if count > 0 {
+					score[idx] = sum / float32(count)
+				} else {
+					score[idx] = float32(row) / float32(len(level)-1)
+				}
+			}
+			slices.SortStableFunc(level, func(a, b int) int {
+				sa, sb := score[a], score[b]
+				switch {
+				case sa < sb:
+					return -1
+				case sa > sb:
+					return 1
+				default:
+					return 0
+				}
+			})
+		}
+		denom := float32(max(1, len(level)-1))
+		for row, idx := range level {
+			if len(level) == 1 {
+				pos[idx] = 0.5
+			} else {
+				pos[idx] = float32(row) / denom
+			}
+		}
+	}
 }
 
 func flowStepState(f *config.Flow, i int) string {

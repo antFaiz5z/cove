@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -201,5 +202,296 @@ func TestFlowGraphDirection(t *testing.T) {
 	f.Archived = true
 	if active, _ := a.flowPulses(f, points, edges); len(active) != 0 {
 		t.Fatal("archived graph still active")
+	}
+}
+
+func TestFlowLevelsFallbackAndCrossingOrder(t *testing.T) {
+	// 1. Cyclic and dangling dependencies must never silently disappear from levels.
+	cyclic := &config.Flow{Tasks: []config.FlowTask{
+		{ID: "ok", Title: "OK"},
+		{ID: "cycA", Title: "Cycle A", DependsOn: []string{"cycB"}},
+		{ID: "cycB", Title: "Cycle B", DependsOn: []string{"cycA"}},
+		{ID: "missing", Title: "Missing dep", DependsOn: []string{"does-not-exist"}},
+	}}
+	levels := flowLevels(cyclic)
+	seen := map[int]bool{}
+	for _, lv := range levels {
+		for _, idx := range lv {
+			seen[idx] = true
+		}
+	}
+	for i := range cyclic.Tasks {
+		if !seen[firstTask+i] {
+			t.Fatalf("task %q (index %d) dropped from flowLevels: %v", cyclic.Tasks[i].ID, firstTask+i, levels)
+		}
+	}
+
+	// Missing dependency must not leave a task with zero incoming wires.
+	var pts []flowPoint
+	for c, lv := range levels {
+		for r, idx := range lv {
+			pts = append(pts, flowPoint{index: idx, x: float32(c * 200), y: float32(r * 120)})
+		}
+	}
+	edges := flowWires(cyclic, pts)
+	hasIncoming := false
+	missingIdx := firstTask + 3
+	for _, e := range edges {
+		if e.to.index == missingIdx {
+			hasIncoming = true
+		}
+	}
+	if !hasIncoming {
+		t.Fatalf("task with missing dependency has no incoming wire: %v", edges)
+	}
+
+	// 2. Barycenter ordering should align level-2 tasks with their level-1 predecessors to avoid edge crossings.
+	crossed := &config.Flow{Tasks: []config.FlowTask{
+		{ID: "top"},
+		{ID: "bot"},
+		{ID: "forBot", DependsOn: []string{"bot"}},
+		{ID: "forTop", DependsOn: []string{"top"}},
+	}}
+	ordered := flowLevels(crossed)
+	if len(ordered) != 4 || len(ordered[2]) != 2 {
+		t.Fatalf("unexpected levels: %v", ordered)
+	}
+	if ordered[2][0] != firstTask+3 || ordered[2][1] != firstTask+2 {
+		t.Fatalf("level 2 not ordered to minimize crossings: got %v, want [%d %d]", ordered[2], firstTask+3, firstTask+2)
+	}
+}
+
+func TestFlowGraphLongEdgeLaneAlignment(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	f := &config.Flow{
+		State: "build",
+		Tasks: []config.FlowTask{
+			{ID: "a", Step: config.FlowStep{Done: true}},
+			{ID: "b", Step: config.FlowStep{Done: true}},
+			{ID: "c", DependsOn: []string{"a"}, Step: config.FlowStep{Done: true}},
+			{ID: "d", DependsOn: []string{"c"}, Step: config.FlowStep{Running: true}},
+		},
+	}
+	a.Threads = []*Thread{{ID: "worker", Status: StatusRunning}}
+	f.Tasks[3].Step.ThreadID = "worker"
+
+	levels := flowLevels(f)
+	layout := computeFlowGraphLayout(f, levels, 900)
+
+	// Task "b" sits in level 1 and connects straight to flowReview (level 4), skipping levels 2 and 3.
+	var longStatic *flowWire
+	for i := range layout.edges {
+		e := &layout.edges[i]
+		if e.from.index == firstTask+1 && e.to.index == flowReview {
+			longStatic = e
+			break
+		}
+	}
+	if longStatic == nil {
+		t.Fatalf("expected long-span edge from b to review, got %+v", layout.edges)
+	}
+	if longStatic.lane == 0 {
+		t.Fatalf("expected non-zero routing lane for long-span edge: %+v", longStatic)
+	}
+
+	// Verify active forward pulse preserves the exact same lane as its static edge.
+	f.Tasks[3].Step = config.FlowStep{Done: true}
+	f.State = "test"
+	f.Steps[flowTest] = config.FlowStep{ThreadID: "worker", Running: true}
+	active, reverse := a.flowPulses(f, layout.points, layout.edges)
+	if reverse {
+		t.Fatal("expected forward pulse in test state")
+	}
+	foundPulse := false
+	for _, pe := range active {
+		if pe.from.index == longStatic.from.index && pe.to.index == longStatic.to.index {
+			foundPulse = true
+			if pe.lane != longStatic.lane {
+				t.Fatalf("pulse lane %d != static lane %d", pe.lane, longStatic.lane)
+			}
+		}
+	}
+	if !foundPulse {
+		t.Fatalf("expected active pulse on long-span edge, got %+v", active)
+	}
+
+	// Reverse repair edge to an intermediate worker ("a") must also receive a dedicated non-colliding lane.
+	f.Steps[flowTest].Running = false
+	f.State, f.RepairOwner = "revise", "a"
+	revEdges, isRev := a.flowPulses(f, layout.points, layout.edges)
+	if !isRev || len(revEdges) != 1 {
+		t.Fatalf("expected single reverse pulse, got %+v (reverse=%v)", revEdges, isRev)
+	}
+	if revEdges[0].lane == 0 || revEdges[0].lane == longStatic.lane {
+		t.Fatalf("reverse long-span pulse lane %d should be non-zero and distinct from static lane %d", revEdges[0].lane, longStatic.lane)
+	}
+
+	// Render the multi-level long-span DAG in Light and Dark themes and verify
+	// that changing node focus/hover highlights its connected edges.
+	for _, dark := range []bool{false, true} {
+		p := components.NewPalette(dark)
+		panel := newFlowConsole(f, flowPlan)
+		panel.open.Set(false)
+		tt := ui.NewTester(func() {
+			ui.Current().SetTheme(components.UITheme(p))
+			a.renderFlowGraph(p, f, panel)
+		}, 920, 340)
+		tt.Frame()
+		idle := tt.Image()
+		panel.ensureHoveredNode().Set(firstTask + 2) // hover task "c"
+		tt.Frame()
+		focused := tt.Image()
+		if bytes.Equal(idle.Pix, focused.Pix) {
+			t.Fatalf("dark=%v: hovering a node did not repaint edge highlights", dark)
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			theme := "light"
+			if dark {
+				theme = "dark"
+			}
+			savePNG(t, filepath.Join(dir, "graph-long-span-"+theme+".png"), focused)
+		}
+	}
+}
+
+func TestFlowGraphStableHeightScrollPersistenceAndFit(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(a.Repos[0], "Multi-task workflow", [4]config.AgentRole{role, role, role, role})
+	f.State = "confirm"
+	for i := range 6 {
+		f.Tasks = append(f.Tasks, config.FlowTask{
+			ID:    fmt.Sprintf("t%d", i+1),
+			Title: fmt.Sprintf("Task %d", i+1),
+			Role:  role,
+		})
+	}
+	a.showFlow(f)
+	tt.Frame()
+
+	approveY := func() float32 {
+		t.Helper()
+		var r ui.Rect
+		frameUntil(t, tt, "approve button", func() bool {
+			r, _ = tt.Find(a.t("flow.approve"))
+			return r.H > 0
+		})
+		return r.Y
+	}
+	nodeRect := func(label string) ui.Rect {
+		t.Helper()
+		var r ui.Rect
+		frameUntil(t, tt, label, func() bool {
+			r, _ = tt.Find(label)
+			return r.W > 0 && r.H > 0
+		})
+		return r
+	}
+
+	// 1. Zooming out must NOT collapse the graph viewport height and jump the footer below it.
+	baseFooterY := approveY()
+	for range 4 {
+		if err := tt.Click(a.t("flow.zoomOut")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt.Frame()
+	if got := approveY(); math.Abs(float64(got-baseFooterY)) > 1 {
+		t.Fatalf("zooming out shifted footer below graph: %v -> %v", baseFooterY, got)
+	}
+
+	// 2. Fit-to-view should compute a zoom < 100% for a 6-row tall graph and reset scroll.
+	if err := tt.Click(a.t("flow.zoomReset")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(a.t("flow.zoomFit")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("100%") {
+		t.Fatal("fit-to-view did not zoom out a 6-row tall graph")
+	}
+
+	// 3. Scroll/pan position must persist across flowRev updates and view switches.
+	if err := tt.Click(a.t("flow.zoomReset")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(a.t("flow.zoomIn")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(a.t("flow.zoomIn")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	beforePan := nodeRect("t1 · Task 1")
+	tt.Scroll(beforePan.Center(), 48, 80)
+	tt.Frame()
+	afterPan := nodeRect("t1 · Task 1")
+	if afterPan.X >= beforePan.X && afterPan.Y >= beforePan.Y {
+		t.Fatalf("expected scroll pan to move node: %v -> %v", beforePan, afterPan)
+	}
+
+	// Trigger a reactive flow revision rebuild.
+	bumpSig(a.sig.flowRev)
+	tt.Frame()
+	afterRev := nodeRect("t1 · Task 1")
+	if math.Abs(float64(afterRev.X-afterPan.X)) > 2 || math.Abs(float64(afterRev.Y-afterPan.Y)) > 2 {
+		t.Fatalf("flowRev reset graph pan position: %v -> %v", afterPan, afterRev)
+	}
+
+	// Switch to Tasks view and back to Graph view.
+	if err := tt.Click(a.t("flow.tasksView")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(a.t("flow.graph")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	afterTab := nodeRect("t1 · Task 1")
+	if math.Abs(float64(afterTab.X-afterPan.X)) > 2 || math.Abs(float64(afterTab.Y-afterPan.Y)) > 2 {
+		t.Fatalf("switching tabs reset graph pan position: %v -> %v", afterPan, afterTab)
+	}
+}
+
+func TestFlowGraphDragToPan(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(a.Repos[0], "Drag pan workflow", [4]config.AgentRole{role, role, role, role})
+	f.State = "paused"
+	for i := range 5 {
+		f.Tasks = append(f.Tasks, config.FlowTask{
+			ID:    fmt.Sprintf("t%d", i+1),
+			Title: fmt.Sprintf("Task %d", i+1),
+			Role:  role,
+		})
+	}
+	a.showFlow(f)
+	tt.Frame()
+	if err := tt.Click(a.t("flow.zoomIn")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(a.t("flow.zoomIn")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	var planRect, t1Rect ui.Rect
+	frameUntil(t, tt, "nodes measured", func() bool {
+		planRect, _ = tt.Find(a.t("flow.planNode"))
+		t1Rect, _ = tt.Find("t1 · Task 1")
+		return planRect.W > 0 && t1Rect.W > 0
+	})
+	// Drag on the blank gap between the Plan column and Task 1 column.
+	start := ui.Point{X: planRect.X + planRect.W + 10, Y: t1Rect.Center().Y}
+	end := ui.Point{X: start.X - 60, Y: start.Y - 40}
+	tt.Drag(start, end)
+	tt.Frame()
+	after, _ := tt.Find("t1 · Task 1")
+	if after.X >= t1Rect.X-10 && after.Y >= t1Rect.Y-10 {
+		t.Fatalf("dragging blank canvas did not pan graph: before=%v after=%v", t1Rect, after)
 	}
 }

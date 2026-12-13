@@ -120,6 +120,7 @@
   "flow.zoomIn": "확대",
   "flow.zoomOut": "축소",
   "flow.zoomReset": "확대/축소 초기화",
+  "flow.zoomFit": "화면에 맞추기",
   "flow.tasksView": "작업",
   "flow.results": "결과",
   "flow.history": "기록",

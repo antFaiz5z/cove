@@ -120,6 +120,7 @@
   "flow.zoomIn": "Zoom in",
   "flow.zoomOut": "Zoom out",
   "flow.zoomReset": "Reset zoom",
+  "flow.zoomFit": "Fit to view",
   "flow.tasksView": "Tasks",
   "flow.results": "Results",
   "flow.history": "History",

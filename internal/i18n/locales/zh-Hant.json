@@ -120,6 +120,7 @@
   "flow.zoomIn": "放大流程圖",
   "flow.zoomOut": "縮小流程圖",
   "flow.zoomReset": "重設縮放",
+  "flow.zoomFit": "符合畫布",
   "flow.tasksView": "任務清單",
   "flow.results": "成果驗收",
   "flow.history": "執行歷史",
