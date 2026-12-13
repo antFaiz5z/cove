@@ -103,8 +103,16 @@ func (a *App) renderUserActions(pal components.Palette, pane *ChatPane, tab *Cha
 			return
 		}
 		key := pane.ID + "-" + tab.ID + "-" + m.ID
-		ui.Row().Key("user-actions-"+key).Style(style.Align(style.Center), style.NoShrink(true),
-			style.Opacity(0), style.GroupHover(style.Opacity(1)), components.HoverTransition).Children(func() {
+		ui.Row().Key("user-actions-"+key).Style(
+			style.Padding(4, 0, 0, 0),
+			style.Gap(2),
+			style.Align(style.Center),
+			style.NoShrink(true),
+			style.Opacity(0),
+			style.GroupHover(style.Opacity(1)),
+			style.Hover(style.Opacity(1)),
+			components.HoverTransition,
+		).Children(func() {
 			if m.Text != "" {
 				copyKey := "copy-user-" + key
 				icon, label := icons.copyIcon, a.t("chat.copyMessage")

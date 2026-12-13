@@ -22,6 +22,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -34,12 +35,7 @@ const (
 )
 
 var (
-	// Matches Markdown images ![alt](dest) and links [text](dest), capturing the
-	// optional leading "!" and the raw destination inside parentheses.
-	reMarkdownLinkOrImage = regexp.MustCompile(`(!?)\[[^\]]*\]\(([^)\n]+)\)`)
-	// Matches inline code spans like `/path/to/file.png` or `file:///path/to/file.png`.
-	reBacktickSpan = regexp.MustCompile("`([^`\n]+)`")
-	// Matches bare file:// URLs outside Markdown link parens.
+	// Matches bare file:// URLs inside plain Markdown text runs.
 	reBareFileURL = regexp.MustCompile(`file://[^\s)>"'` + "`" + `]+`)
 	// Matches #L12, #L12-L34, or #L12:5 line/column fragments.
 	reHashLineFrag = regexp.MustCompile(`^L?(\d+)(?::(\d+))?(?:-L?\d+(?::\d+)?)?$`)
@@ -99,8 +95,9 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 	}
 
 	var (
-		path      string
-		line, col int
+		path       string
+		rawNonFile string
+		line, col  int
 	)
 	if strings.HasPrefix(lower, "file://") {
 		u, err := url.Parse(s)
@@ -129,21 +126,69 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 			line, col = parseLineFragment(raw[hashIdx+1:])
 			raw = raw[:hashIdx]
 		}
+		rawNonFile = raw
 		path = expandHome(raw)
 	}
 
 	if line == 0 {
 		if stripped, l, c := splitColonLineSuffix(path); stripped != "" && l > 0 {
 			path, line, col = stripped, l, c
+			if rawNonFile != "" {
+				if rawStripped, _, _ := splitColonLineSuffix(rawNonFile); rawStripped != "" {
+					rawNonFile = rawStripped
+				}
+			}
 		}
 	}
 	if path == "" {
 		return "", 0, 0
 	}
-	if !filepath.IsAbs(path) && worktreePath != "" {
-		path = filepath.Join(expandHome(worktreePath), filepath.FromSlash(path))
+	resolveAgainstWorktree := func(p string) string {
+		if !filepath.IsAbs(p) && worktreePath != "" {
+			p = filepath.Join(expandHome(worktreePath), filepath.FromSlash(p))
+		}
+		return filepath.Clean(p)
 	}
-	return filepath.Clean(path), line, col
+	cleaned := resolveAgainstWorktree(path)
+	// Markdown destinations without file:// often percent-encode spaces/UTF-8
+	// (e.g. "dir%20space/%E6%88%AA%E5%9B%BE.png") or carry cache-busting query
+	// strings ("shot.png?v=1"). Fall back to those decoded variants only when the
+	// literal path does not exist, so filenames containing literal "%" or "?"
+	// keep working.
+	if rawNonFile != "" && (strings.Contains(rawNonFile, "%") || strings.Contains(rawNonFile, "?")) {
+		if _, err := os.Stat(cleaned); err != nil {
+			if alt := resolveEncodedOrQueryLocalPath(rawNonFile, resolveAgainstWorktree); alt != "" {
+				cleaned = alt
+			}
+		}
+	}
+	return cleaned, line, col
+}
+
+func resolveEncodedOrQueryLocalPath(raw string, resolve func(string) string) string {
+	candidates := make([]string, 0, 3)
+	noQuery := ""
+	if qIdx := strings.IndexByte(raw, '?'); qIdx > 0 {
+		noQuery = raw[:qIdx]
+		candidates = append(candidates, noQuery)
+	}
+	if strings.Contains(raw, "%") {
+		if unescaped, err := url.PathUnescape(raw); err == nil && unescaped != raw {
+			candidates = append(candidates, unescaped)
+		}
+		if noQuery != "" && strings.Contains(noQuery, "%") {
+			if unescaped, err := url.PathUnescape(noQuery); err == nil && unescaped != noQuery {
+				candidates = append(candidates, unescaped)
+			}
+		}
+	}
+	for _, cand := range candidates {
+		full := resolve(expandHome(cand))
+		if _, err := os.Stat(full); err == nil {
+			return full
+		}
+	}
+	return ""
 }
 
 func parseLineFragment(frag string) (int, int) {
@@ -251,23 +296,21 @@ func existingLocalImagePath(rawURL, worktreePath string) string {
 
 // extractLinkedLocalImages finds unique existing local image files referenced
 // in an assistant Markdown message (via [name](file:///...), bare file:// URLs,
-// or backtick paths) that are NOT already rendered inline as `![alt](...)`.
+// backtick paths, or `![alt](...)` inside non-paragraph containers like tables
+// that mygo cannot render as inline bitmaps) that are NOT already rendered
+// inline by renderMarkdownImageBlock.
 func extractLinkedLocalImages(mdText, worktreePath string) []string {
 	if strings.TrimSpace(mdText) == "" {
 		return nil
 	}
+	doc := parser.New(parser.Default)
+	doc.Set(mdText)
+
 	inlineRendered := make(map[string]bool)
 	seen := make(map[string]bool)
 	var out []string
+	var candidates []string
 
-	matches := reMarkdownLinkOrImage.FindAllStringSubmatch(mdText, -1)
-	for _, m := range matches {
-		if m[1] == "!" {
-			if p := existingLocalImagePath(m[2], worktreePath); p != "" {
-				inlineRendered[p] = true
-			}
-		}
-	}
 	appendIfNew := func(raw string) {
 		if len(out) >= maxGalleryImages {
 			return
@@ -280,22 +323,66 @@ func extractLinkedLocalImages(mdText, worktreePath string) []string {
 		out = append(out, p)
 	}
 
-	for _, m := range matches {
-		if m[1] == "" {
-			appendIfNew(m[2])
+	for bi := 1; bi < doc.Len(); bi++ {
+		b := doc.Block(bi)
+		switch b.Kind {
+		case parser.Paragraph:
+			if segs, ok := markdownParagraphSegments(doc, bi); ok {
+				for _, seg := range segs {
+					for _, img := range seg.images {
+						if p := existingLocalImagePath(img.dest, worktreePath); p != "" {
+							inlineRendered[p] = true
+						}
+					}
+				}
+			}
+			in := doc.Inlines(bi)
+			for k := 0; k < len(in); k++ {
+				n := &in[k]
+				switch n.Kind {
+				case parser.Link:
+					if _, isImgLink := extractInlineImageItems(in, k, n.Next, "", "", false); !isImgLink {
+						candidates = append(candidates, n.Dest)
+					}
+				case parser.Image:
+					// Any image inside a Paragraph that wasn't extracted (e.g.
+					// embedded inside a mixed text+image link) still qualifies
+					// for the fallback gallery if not already rendered inline.
+					candidates = append(candidates, n.Dest)
+				case parser.Code:
+					candidate := strings.TrimSpace(n.Text)
+					if strings.Contains(candidate, "/") || strings.Contains(candidate, `\`) || strings.HasPrefix(strings.ToLower(candidate), "file://") {
+						candidates = append(candidates, candidate)
+					}
+				case parser.Text:
+					for _, raw := range reBareFileURL.FindAllString(n.Text, -1) {
+						candidates = append(candidates, strings.TrimRight(raw, ".,;:"))
+					}
+				}
+			}
+		case parser.Heading, parser.TableCell:
+			in := doc.Inlines(bi)
+			for k := 0; k < len(in); k++ {
+				n := &in[k]
+				switch n.Kind {
+				case parser.Image, parser.Link:
+					candidates = append(candidates, n.Dest)
+				case parser.Code:
+					candidate := strings.TrimSpace(n.Text)
+					if strings.Contains(candidate, "/") || strings.Contains(candidate, `\`) || strings.HasPrefix(strings.ToLower(candidate), "file://") {
+						candidates = append(candidates, candidate)
+					}
+				case parser.Text:
+					for _, raw := range reBareFileURL.FindAllString(n.Text, -1) {
+						candidates = append(candidates, strings.TrimRight(raw, ".,;:"))
+					}
+				}
+			}
 		}
 	}
-	for _, m := range reBacktickSpan.FindAllStringSubmatch(mdText, -1) {
-		candidate := strings.TrimSpace(m[1])
-		// Only auto-preview backtick spans that look like explicit paths or file URLs
-		// (avoid treating bare filenames like `icon.png` in prose as absolute refs unless
-		// they contain a path separator or file:// scheme).
-		if strings.Contains(candidate, "/") || strings.Contains(candidate, `\`) || strings.HasPrefix(strings.ToLower(candidate), "file://") {
-			appendIfNew(candidate)
-		}
-	}
-	for _, raw := range reBareFileURL.FindAllString(mdText, -1) {
-		appendIfNew(strings.TrimRight(raw, ".,;:"))
+
+	for _, raw := range candidates {
+		appendIfNew(raw)
 	}
 	return out
 }
@@ -434,54 +521,367 @@ func (a *App) revealLocalFile(path string) {
 	}()
 }
 
-// markdownImagesOnly mirrors mygo/ui/markdown's imagesOnly predicate: true when
-// a paragraph contains only Image inlines (plus whitespace/breaks).
-func markdownImagesOnly(in []parser.Inline) bool {
-	n := 0
-	for k := 0; k < len(in); k = in[k].Next {
-		switch in[k].Kind {
-		case parser.Image:
-			n++
-		case parser.SoftBreak, parser.LineBreak:
-		case parser.Text:
-			if strings.TrimSpace(in[k].Text) != "" {
-				return false
+type markdownImageItem struct {
+	dest      string
+	alt       string
+	title     string
+	linkDest  string
+	linkTitle string
+	pending   bool
+}
+
+type markdownParagraphSegment struct {
+	markdown string
+	images   []markdownImageItem
+}
+
+func isMarkdownLineBreakHTML(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if !strings.HasPrefix(s, "<br") || !strings.HasSuffix(s, ">") {
+		return false
+	}
+	inner := strings.TrimSpace(s[3 : len(s)-1])
+	return inner == "" || inner == "/"
+}
+
+func isMarkdownSeparatorInline(n *parser.Inline) bool {
+	switch n.Kind {
+	case parser.SoftBreak, parser.LineBreak:
+		return true
+	case parser.Text:
+		return strings.TrimSpace(n.Text) == ""
+	case parser.HTML:
+		return isMarkdownLineBreakHTML(n.Text)
+	default:
+		return false
+	}
+}
+
+// extractInlineImageItems unwraps an inline range [from, to) when it consists
+// solely of Image inlines (optionally wrapped in Link, Emphasis, Strong, or
+// Strikethrough, separated only by whitespace/breaks).
+func extractInlineImageItems(in []parser.Inline, from, to int, linkDest, linkTitle string, linkPending bool) ([]markdownImageItem, bool) {
+	var items []markdownImageItem
+	for k := from; k < to; k = in[k].Next {
+		n := &in[k]
+		switch {
+		case n.Kind == parser.Image:
+			items = append(items, markdownImageItem{
+				dest:      n.Dest,
+				alt:       parser.PlainText(in[k+1 : n.Next]),
+				title:     n.Title,
+				linkDest:  linkDest,
+				linkTitle: linkTitle,
+				pending:   linkPending || n.Pending,
+			})
+		case n.Kind == parser.Link:
+			sub, ok := extractInlineImageItems(in, k+1, n.Next, n.Dest, n.Title, linkPending || n.Pending)
+			if !ok {
+				return nil, false
 			}
+			items = append(items, sub...)
+		case n.Kind == parser.Emphasis || n.Kind == parser.Strong || n.Kind == parser.Strikethrough:
+			sub, ok := extractInlineImageItems(in, k+1, n.Next, linkDest, linkTitle, linkPending)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, sub...)
+		case isMarkdownSeparatorInline(n):
+		default:
+			return nil, false
+		}
+	}
+	return items, len(items) > 0
+}
+
+func paragraphLineRawEnd(src, line string, lineStart int) int {
+	for pad := 0; pad <= 3 && pad <= len(line); pad++ {
+		rawLen := len(line) - pad
+		if lineStart+rawLen <= len(src) && src[lineStart:lineStart+rawLen] == line[pad:] {
+			return lineStart + rawLen
+		}
+	}
+	return min(lineStart+len(line), len(src))
+}
+
+func isAllSameOrSpace(s string, ch byte) bool {
+	count := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ch:
+			count++
+		case ' ', '\t':
 		default:
 			return false
 		}
 	}
-	return n > 0
+	return count >= 3
 }
 
-// renderMarkdownImageBlock implements markdown.Options.Block for image-only
-// paragraphs containing local files. mygo/ui/markdown caches LoadImage results
-// forever by raw URL string, which serves stale bitmaps when an agent overwrites
-// a screenshot at the same path and collides on relative paths across worktrees
-// or split panes. Rendering local image blocks directly through Cove's
-// mtime/size-validated imageCache resolves relative paths against the message's
-// own worktree on the UI thread and lets clicking open Cove's Lightbox.
+func isSetextUnderline(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	ch := trimmed[0]
+	if ch != '=' && ch != '-' {
+		return false
+	}
+	for i := 1; i < len(trimmed); i++ {
+		if trimmed[i] != ch {
+			return false
+		}
+	}
+	return true
+}
+
+// escapeLeadingParagraphBlockSyntax keeps sliced paragraph text parsed as a
+// plain paragraph when re-rendered in a nested markdown.View (e.g. text after
+// an inline image starting with "- caption", "1. note", "> text", or "# foo").
+func escapeLeadingParagraphBlockSyntax(lines []string) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	first := lines[0]
+	switch {
+	case strings.HasPrefix(first, ">"):
+		lines[0] = `\` + first
+	case strings.HasPrefix(first, "#"):
+		hashes := 0
+		for hashes < len(first) && first[hashes] == '#' {
+			hashes++
+		}
+		if hashes <= 6 && (hashes == len(first) || first[hashes] == ' ' || first[hashes] == '\t') {
+			lines[0] = `\` + first
+		}
+	case strings.HasPrefix(first, "-"), strings.HasPrefix(first, "+"), strings.HasPrefix(first, "*"):
+		if len(first) == 1 || first[1] == ' ' || first[1] == '\t' || isAllSameOrSpace(first, first[0]) {
+			lines[0] = `\` + first
+		}
+	case isAllSameOrSpace(first, '_'):
+		lines[0] = `\` + first
+	case strings.HasPrefix(first, "~~~"):
+		lines[0] = `\` + first
+	case strings.HasPrefix(first, "```"):
+		// Only escape a fence opener when it is not an inline code span closed on the same line.
+		ticks := 0
+		for ticks < len(first) && first[ticks] == '`' {
+			ticks++
+		}
+		if !strings.Contains(first[ticks:], strings.Repeat("`", ticks)) {
+			lines[0] = `\` + first
+		}
+	default:
+		digits := 0
+		for digits < len(first) && digits < 9 && first[digits] >= '0' && first[digits] <= '9' {
+			digits++
+		}
+		if digits > 0 && digits < len(first) && (first[digits] == '.' || first[digits] == ')') &&
+			(digits+1 == len(first) || first[digits+1] == ' ' || first[digits+1] == '\t') {
+			lines[0] = first[:digits] + `\` + first[digits:]
+		}
+	}
+	for idx := 1; idx < len(lines); idx++ {
+		if isSetextUnderline(lines[idx]) {
+			lines[idx] = `\` + lines[idx]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// extractParagraphMarkdownRange slices source bytes [segStart, segEnd) across
+// the logical content lines of paragraph blockIdx (which already have outer
+// blockquote ">" and list indentation stripped by the parser).
+func extractParagraphMarkdownRange(d *parser.Document, blockIdx, segStart, segEnd int) string {
+	if segStart >= segEnd {
+		return ""
+	}
+	src := d.Source()
+	lineCount := d.LineCount(blockIdx)
+	var lines []string
+	for l := 0; l < lineCount; l++ {
+		line, lineStart := d.Line(blockIdx, l)
+		rawEnd := paragraphLineRawEnd(src, line, lineStart)
+		a := max(lineStart, segStart)
+		b := min(rawEnd, segEnd)
+		if a >= b {
+			continue
+		}
+		// Trim leading horizontal whitespace on each logical line so continuation
+		// lines from deeply indented list items never become indented code blocks.
+		piece := strings.TrimLeft(src[a:b], " \t")
+		if piece == "" {
+			continue
+		}
+		lines = append(lines, piece)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	// Preserve trailing two-space hard breaks on internal lines, but strip
+	// stray trailing spaces on the final line of the segment.
+	lines[len(lines)-1] = strings.TrimRight(lines[len(lines)-1], " \t")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return escapeLeadingParagraphBlockSyntax(lines)
+}
+
+// markdownParagraphSegments splits a Paragraph block into alternating text
+// segments and image runs when it contains at least one inline image (including
+// linked images like [![alt](img.png)](url)). Returns (_, false) when the
+// paragraph contains no renderable images.
+func markdownParagraphSegments(d *parser.Document, blockIdx int) ([]markdownParagraphSegment, bool) {
+	in := d.Inlines(blockIdx)
+	if len(in) == 0 {
+		return nil, false
+	}
+	var (
+		segs      []markdownParagraphSegment
+		curImages []markdownImageItem
+		hasText   bool
+		textStart int
+		textEnd   int
+		hasImage  bool
+	)
+	flushText := func() {
+		if !hasText {
+			return
+		}
+		if md := extractParagraphMarkdownRange(d, blockIdx, textStart, textEnd); md != "" {
+			segs = append(segs, markdownParagraphSegment{markdown: md})
+		}
+		hasText = false
+	}
+	flushImages := func() {
+		if len(curImages) == 0 {
+			return
+		}
+		segs = append(segs, markdownParagraphSegment{images: curImages})
+		curImages = nil
+	}
+
+	for k := 0; k < len(in); k = in[k].Next {
+		n := &in[k]
+		if items, ok := extractInlineImageItems(in, k, n.Next, "", "", false); ok {
+			flushText()
+			curImages = append(curImages, items...)
+			hasImage = true
+			continue
+		}
+		if isMarkdownSeparatorInline(n) {
+			continue
+		}
+		flushImages()
+		if !hasText {
+			textStart = n.Start
+			hasText = true
+		}
+		textEnd = n.End
+	}
+	flushText()
+	flushImages()
+	if !hasImage {
+		return nil, false
+	}
+	return segs, true
+}
+
+func (a *App) nestedParagraphMarkdownOptions(pane *ChatPane, th *Thread, base *markdown.Options, inQuote bool) *markdown.Options {
+	if base == nil {
+		base = &a.MarkdownOpts
+	}
+	opts := a.markdownLinkOptions(base, pane, th)
+	opts.Block = nil
+	opts.ShareSelection = true
+	if inQuote && opts.Theme != nil {
+		thCopy := *opts.Theme
+		thCopy.Text = thCopy.QuoteText
+		opts.Theme = &thCopy
+	}
+	return opts
+}
+
+// renderMarkdownImageBlock implements markdown.Options.Block for paragraphs
+// containing images (both image-only paragraphs and mixed text/link + image
+// paragraphs such as numbered list items without blank lines). mygo/ui/markdown
+// only renders images for image-only paragraphs (falling back to muted "[alt]"
+// text for mixed paragraphs) and caches LoadImage forever by raw URL string.
+// Rendering paragraph images through Cove's mtime/size-validated imageCache
+// resolves relative paths against the message's own worktree, keeps mixed-list
+// images visible inline, and opens Cove's Lightbox on click.
 func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 	if d.Block(i).Kind != parser.Paragraph {
 		return false
 	}
-	in := d.Inlines(i)
-	if !markdownImagesOnly(in) {
+	segs, hasImages := markdownParagraphSegments(d, i)
+	if !hasImages {
 		return false
 	}
 
-	// Keep the message's thread, but read its path on each refresh because
-	// repository discovery can repair a restored worktree after the first frame.
+	// Keep the message's pane/thread/options, reading WorktreePath on each
+	// refresh because repository discovery can repair a restored worktree after
+	// the first frame.
+	pane := a.renderingPane
 	thread := a.currentRenderThread()
+	baseOpts := a.renderingMDOpts
+	if baseOpts == nil {
+		baseOpts = &a.MarkdownOpts
+	}
 
 	phBg := style.RGBA(0, 0, 0, 0.06)
 	phFg := style.RGBA(128, 128, 128, 1)
-	if a.MarkdownOpts.Theme != nil {
-		phBg = a.MarkdownOpts.Theme.CodeBackground
-		phFg = a.MarkdownOpts.Theme.Muted
+	if baseOpts.Theme != nil {
+		phBg = baseOpts.Theme.CodeBackground
+		phFg = baseOpts.Theme.Muted
 	}
 
-	row := ui.Row().Key(fmt.Sprintf("md-img-row-%d", i)).Style(style.Wrap(true), style.Gap(6.5), style.AlignSelf(style.Stretch))
+	// Fast path: image-only paragraph (no sibling text/links).
+	if len(segs) == 1 && len(segs[0].images) > 0 {
+		a.renderMarkdownImageRow(
+			fmt.Sprintf("md-img-row-%d", i),
+			fmt.Sprintf("md-img-%d", i),
+			pane, thread, phBg, phFg, segs[0].images,
+		)
+		return true
+	}
+
+	inQuote := false
+	for p := d.Block(i).Parent; p > 0; p = d.Block(p).Parent {
+		if d.Block(p).Kind == parser.Quote && d.Block(p).Alert == parser.NoAlert {
+			inQuote = true
+			break
+		}
+	}
+
+	ui.Column().Key(fmt.Sprintf("md-mixed-%d", i)).
+		Style(style.Gap(6), style.AlignSelf(style.Stretch)).
+		Children(func() {
+			for segIdx, seg := range segs {
+				if seg.markdown != "" {
+					nestedOpts := a.nestedParagraphMarkdownOptions(pane, thread, baseOpts, inQuote)
+					markdown.View(seg.markdown, nestedOpts).
+						Key(fmt.Sprintf("md-mixed-txt-%d-%d", i, segIdx)).
+						Style(style.FontWeight(components.WeightRegular))
+					continue
+				}
+				if len(seg.images) > 0 {
+					a.renderMarkdownImageRow(
+						fmt.Sprintf("md-img-row-%d-%d", i, segIdx),
+						fmt.Sprintf("md-img-%d-%d", i, segIdx),
+						pane, thread, phBg, phFg, seg.images,
+					)
+				}
+			}
+		})
+	return true
+}
+
+func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPane, thread *Thread, phBg, phFg style.Color, items []markdownImageItem) {
+	row := ui.Row().Key(rowKey).Style(style.Wrap(true), style.Gap(6.5), style.AlignSelf(style.Stretch))
 	row.Children(func() {
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
@@ -489,14 +889,9 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 			if thread != nil {
 				worktree = thread.WorktreePath
 			}
-			for k := 0; k < len(in); k = in[k].Next {
-				n := &in[k]
-				if n.Kind != parser.Image {
-					continue
-				}
-				alt := parser.PlainText(in[k+1 : n.Next])
-				localPath := resolveLocalFilePath(n.Dest, worktree)
-				cleanedDest := cleanMarkdownDest(n.Dest)
+			for k, item := range items {
+				localPath := resolveLocalFilePath(item.dest, worktree)
+				cleanedDest := cleanMarkdownDest(item.dest)
 				lightboxTarget := localPath
 				if lightboxTarget == "" {
 					lightboxTarget = cleanedDest
@@ -506,7 +901,7 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 					src        ui.ImageSource
 					natW, natH float32
 				)
-				if !n.Pending {
+				if !item.pending {
 					var entry *cachedImage
 					if localPath != "" {
 						entry = a.loadCachedImage(localPath)
@@ -520,8 +915,8 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 					}
 				}
 
-				if src == nil || n.Pending {
-					label := alt
+				if src == nil || item.pending {
+					label := item.alt
 					if label == "" {
 						if localPath != "" {
 							label = filepath.Base(localPath)
@@ -529,10 +924,10 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 							label = "Image"
 						}
 					}
-					ph := ui.Row().Key(fmt.Sprintf("md-img-ph-%d-%d", i, k)).
+					ph := ui.Row().Key(fmt.Sprintf("%s-ph-%d", itemKeyPrefix, k)).
 						Style(style.Padding(6.5, 10), style.Radius(4), style.Background(phBg)).
 						Role(ui.RoleImage).
-						Label(alt)
+						Label(item.alt)
 					ph.Children(func() {
 						ui.Text(label).Style(style.TextColor(phFg), style.FontSize(12))
 					})
@@ -540,21 +935,32 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 				}
 
 				imgSrc := src
+				linkDest := cleanMarkdownDest(item.linkDest)
+				clickable := linkDest != "" || lightboxTarget != ""
 				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100))}
 				if natW > 0 && natH > 0 {
 					// Override ui.Image's natural height so it follows the clamped width.
 					imgAttrs = append(imgAttrs, style.Width(natW), style.Height(style.Auto), style.AspectRatio(natW/natH))
 				}
-				if lightboxTarget != "" {
+				if clickable {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))
 				}
-				img := ui.Image(func() ui.ImageSource { return imgSrc }).Key(fmt.Sprintf("md-img-%d-%d", i, k)).
-					Label(alt).
+				img := ui.Image(func() ui.ImageSource { return imgSrc }).Key(fmt.Sprintf("%s-%d", itemKeyPrefix, k)).
+					Label(item.alt).
 					Style(imgAttrs...)
-				if n.Title != "" {
-					img.Tooltip(n.Title)
+				tip := item.title
+				if tip == "" {
+					tip = item.linkTitle
 				}
-				if lightboxTarget != "" {
+				if tip != "" {
+					img.Tooltip(tip)
+				}
+				if linkDest != "" {
+					dest := linkDest
+					img.OnClick(func() {
+						a.openMarkdownLinkFrom(pane, thread, dest)
+					})
+				} else if lightboxTarget != "" {
 					target := lightboxTarget
 					img.OnClick(func() {
 						a.openImageLightboxWithList(collectThreadImages(thread), target)
@@ -564,7 +970,6 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 			}
 		})
 	})
-	return true
 }
 
 // fitImageSize scales (natW, natH) to fit within (maxW, maxH) preserving aspect
@@ -772,17 +1177,25 @@ func collectThreadImages(t *Thread) []string {
 		if strings.TrimSpace(displayText) == "" {
 			continue
 		}
-		for _, match := range reMarkdownLinkOrImage.FindAllStringSubmatch(displayText, -1) {
-			if match[1] != "!" {
+		doc := parser.New(parser.Default)
+		doc.Set(displayText)
+		for bi := 1; bi < doc.Len(); bi++ {
+			b := doc.Block(bi)
+			if b.Kind != parser.Paragraph && b.Kind != parser.Heading && b.Kind != parser.TableCell {
 				continue
 			}
-			cleaned := cleanMarkdownDest(match[2])
-			if isRemoteOrDataImageURL(cleaned) {
-				appendUnique(cleaned)
-				continue
-			}
-			if p := existingLocalImagePath(match[2], t.WorktreePath); p != "" {
-				appendUnique(p)
+			for _, in := range doc.Inlines(bi) {
+				if in.Kind != parser.Image {
+					continue
+				}
+				cleaned := cleanMarkdownDest(in.Dest)
+				if isRemoteOrDataImageURL(cleaned) {
+					appendUnique(cleaned)
+					continue
+				}
+				if p := existingLocalImagePath(in.Dest, t.WorktreePath); p != "" {
+					appendUnique(p)
+				}
 			}
 		}
 		for _, linked := range extractLinkedLocalImages(displayText, t.WorktreePath) {

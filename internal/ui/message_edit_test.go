@@ -33,6 +33,24 @@ func TestEditLastMessage(t *testing.T) {
 				}
 			}
 			shot("hover")
+			msgRect, ok := tester.Find(original.Text)
+			if !ok {
+				t.Fatal("user message text not found")
+			}
+			copyRect, ok := tester.Find(a.t("chat.copyMessage"))
+			if !ok {
+				t.Fatal("copy user message button not found")
+			}
+			editRect, ok := tester.Find(a.t("chat.editLast"))
+			if !ok {
+				t.Fatal("edit last message button not found")
+			}
+			if editRect.Y < msgRect.Y+msgRect.H || copyRect.Y < msgRect.Y+msgRect.H {
+				t.Fatalf("expected user actions below bubble: msg=%+v copy=%+v edit=%+v", msgRect, copyRect, editRect)
+			}
+			if editRect.X+editRect.W <= msgRect.X {
+				t.Fatalf("expected edit button aligned under bubble instead of left of it: msg=%+v edit=%+v", msgRect, editRect)
+			}
 			if err := tester.Click(a.t("chat.copyMessage")); err != nil || a.uiCtx.Clipboard().Text() != original.Text {
 				t.Fatalf("copy user message: %v", err)
 			}

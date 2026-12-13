@@ -25,6 +25,8 @@ const (
 	AgentUpdateUpdating
 	AgentUpdateUpdated
 	AgentUpdateError
+	AgentUpdateInstalling
+	AgentUpdateInstalled
 )
 
 // AgentUpdateEntry holds per-provider version check state and live update logs.
@@ -168,7 +170,7 @@ func (a *App) CheckAgentUpdate(prov Provider, manual bool) {
 		return
 	}
 	entry := a.agentUpdateEntry(prov)
-	if entry.Phase == AgentUpdateChecking || entry.Phase == AgentUpdateUpdating {
+	if entry.Phase == AgentUpdateChecking || entry.Phase == AgentUpdateUpdating || entry.Phase == AgentUpdateInstalling {
 		return
 	}
 
@@ -186,7 +188,7 @@ func (a *App) CheckAgentUpdate(prov Provider, manual bool) {
 		info := u.CheckProvider(ctx, st)
 		a.runOnUI(func() {
 			cur := a.agentUpdateEntry(prov)
-			if cur.Phase == AgentUpdateUpdating {
+			if cur.Phase == AgentUpdateUpdating || cur.Phase == AgentUpdateInstalling {
 				return
 			}
 			if info.CurrentVersion != "" {
@@ -235,7 +237,7 @@ func (a *App) UpdateAgent(prov Provider) {
 		return
 	}
 	entry := a.agentUpdateEntry(prov)
-	if entry.Phase == AgentUpdateUpdating {
+	if entry.Phase == AgentUpdateUpdating || entry.Phase == AgentUpdateInstalling {
 		return
 	}
 
@@ -363,7 +365,7 @@ func (a *App) UpdateAllAgents() {
 	}
 }
 
-// CancelAgentUpdate aborts an in-flight update command for prov.
+// CancelAgentUpdate aborts an in-flight update or install command for prov.
 func (a *App) CancelAgentUpdate(prov Provider) {
 	entry := a.AgentUpdates[prov]
 	if entry == nil {
@@ -373,6 +375,185 @@ func (a *App) CancelAgentUpdate(prov Provider) {
 		entry.cancel()
 		entry.cancel = nil
 	}
+}
+
+// CancelAgentInstall aborts an in-flight installation command for prov.
+func (a *App) CancelAgentInstall(prov Provider) {
+	a.CancelAgentUpdate(prov)
+}
+
+// AgentInstallCommandPreview returns the shell command Cove will run (or
+// recommend copying) to install prov locally.
+func (a *App) AgentInstallCommandPreview(prov Provider) string {
+	return agent.InstallCommandPreview(agent.Provider(prov), a.agentUpdater().LookPath)
+}
+
+// InstallAgent runs the resolved vendor install script or package manager
+// command for prov off the UI thread, streaming logs and re-detecting the
+// installed binary, version, and auth state on completion.
+func (a *App) InstallAgent(prov Provider) {
+	if st, ok := a.CLIStatus[agent.Provider(prov)]; ok && st.Installed {
+		return
+	}
+	entry := a.agentUpdateEntry(prov)
+	if entry.Phase == AgentUpdateInstalling || entry.Phase == AgentUpdateUpdating {
+		return
+	}
+
+	u := a.agentUpdater()
+	plan, err := agent.ResolveInstallPlan(agent.Provider(prov), u.LookPath)
+	if err != nil {
+		entry.Phase = AgentUpdateError
+		entry.ErrorMsg = err.Error()
+		entry.PlanError = err.Error()
+		entry.Logs = nil
+		entry.LogsOpen = false
+		a.markSettings()
+		a.markSidebar()
+		return
+	}
+
+	if entry.cancel != nil {
+		entry.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	entry.cancel = cancel
+	entry.Phase = AgentUpdateInstalling
+	entry.ErrorMsg = ""
+	entry.PlanError = ""
+	entry.Logs = nil
+	if plan.DisplayCommand != "" {
+		entry.Logs = append(entry.Logs, "$ "+plan.DisplayCommand)
+	}
+	entry.LogsOpen = true
+	a.markSettings()
+	a.markSidebar()
+
+	agentName := modelLabelFor(prov)
+	go func() {
+		runErr := u.RunUpdate(ctx, plan, func(line string) {
+			a.runOnUI(func() {
+				cur := a.agentUpdateEntry(prov)
+				if len(cur.Logs) >= maxAgentUpdateLogLines {
+					cur.Logs = append(cur.Logs[1:], line)
+				} else {
+					cur.Logs = append(cur.Logs, line)
+				}
+			})
+		})
+
+		if runErr != nil {
+			a.runOnUI(func() {
+				cur := a.agentUpdateEntry(prov)
+				cur.cancel = nil
+				if errors.Is(runErr, context.Canceled) {
+					cur.Phase = AgentUpdateIdle
+					return
+				}
+				cur.Phase = AgentUpdateError
+				cur.ErrorMsg = runErr.Error()
+				cur.LogsOpen = true
+				a.toast(a.tf("toast.agentInstallFailed", map[string]any{
+					"agent": agentName,
+					"err":   runErr.Error(),
+				}))
+			})
+			return
+		}
+
+		// Re-hydrate PATH after install because vendor scripts often create
+		// new bin directories (e.g. ~/.local/bin or ~/.opencode/bin) that did
+		// not exist when Cove booted.
+		var refreshedCLI map[agent.Provider]agent.CLIStatus
+		if u.DetectCLIsFn != nil {
+			refreshedCLI = u.DetectCLIsFn()
+		} else if u.RunUpdateFn == nil {
+			agent.HydrateShellPATH()
+			refreshedCLI = agent.DetectCLIs()
+		}
+
+		next, detected := refreshedCLI[agent.Provider(prov)]
+		if !detected || !next.Installed || strings.TrimSpace(next.Path) == "" {
+			a.runOnUI(func() {
+				if refreshedCLI != nil {
+					a.applyCLIStatus(refreshedCLI)
+				}
+				cur := a.agentUpdateEntry(prov)
+				cur.cancel = nil
+				cur.Phase = AgentUpdateError
+				cur.ErrorMsg = a.tf("settings.agents.installNotDetected", map[string]any{
+					"cli": agent.BinaryName(agent.Provider(prov)),
+				})
+				cur.LogsOpen = true
+				a.toast(a.tf("toast.agentInstallFailed", map[string]any{
+					"agent": agentName,
+					"err":   cur.ErrorMsg,
+				}))
+			})
+			return
+		}
+
+		binPath := next.Path
+		method := agent.DetectInstallMethod(binPath)
+		updPlan, _ := agent.ResolveUpdatePlan(agent.Provider(prov), binPath, method, u.LookPath)
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		newVer, _ := u.ProbeInstalledVersion(probeCtx, agent.Provider(prov), binPath)
+		probeCancel()
+
+		var authStatus agent.AuthStatus
+		var hasAuth bool
+		if !next.InWSL() {
+			if u.ProbeAuthFn != nil {
+				authStatus = u.ProbeAuthFn(agent.Provider(prov))
+				hasAuth = true
+			} else if u.RunUpdateFn == nil {
+				authStatus = agent.ProbeAuthStatus(agent.Provider(prov))
+				hasAuth = true
+			}
+		}
+
+		a.runOnUI(func() {
+			if refreshedCLI != nil {
+				a.applyCLIStatus(refreshedCLI)
+			}
+			if hasAuth {
+				if a.CLIAuth == nil {
+					a.CLIAuth = make(map[agent.Provider]agent.AuthStatus)
+				}
+				a.CLIAuth[agent.Provider(prov)] = authStatus
+			}
+			if a.EnabledAgents == nil {
+				a.EnabledAgents = make(map[Provider]bool)
+			}
+			a.EnabledAgents[prov] = true
+			a.savePreferences()
+
+			cur := a.agentUpdateEntry(prov)
+			cur.cancel = nil
+			cur.CurrentVersion = newVer
+			cur.InstallMethod = method
+			if updPlan.Command != "" {
+				cur.UpdatePlan = updPlan
+				cur.PlanError = ""
+			}
+			cur.ErrorMsg = ""
+			cur.Phase = AgentUpdateInstalled
+			if a.Win != nil {
+				a.refreshModelsAsync(prov, "")
+			}
+			verLabel := formatAgentVersion(cur.CurrentVersion)
+			if verLabel != "" {
+				a.toast(a.tf("toast.agentInstalled", map[string]any{
+					"agent":   agentName,
+					"version": verLabel,
+				}))
+			} else {
+				a.toast(a.tf("toast.agentInstalledNoVersion", map[string]any{
+					"agent": agentName,
+				}))
+			}
+		})
+	}()
 }
 
 func (a *App) isAnyAgentChecking() bool {
@@ -421,27 +602,45 @@ func (a *App) updatingAgentProviders() []Provider {
 	return out
 }
 
+func (a *App) installingAgentProviders() []Provider {
+	var out []Provider
+	for _, m := range availableModels {
+		entry := a.AgentUpdates[m.Provider]
+		if entry != nil && entry.Phase == AgentUpdateInstalling {
+			out = append(out, m.Provider)
+		}
+	}
+	return out
+}
+
 func (a *App) shouldShowSidebarAgentUpdatePill() bool {
 	if a.shouldShowSidebarUpdatePill() {
 		return false
 	}
-	return len(a.updatingAgentProviders()) > 0 || len(a.enabledAvailableAgentUpdates()) > 0
+	return len(a.installingAgentProviders()) > 0 || len(a.updatingAgentProviders()) > 0 || len(a.enabledAvailableAgentUpdates()) > 0
 }
 
 // renderSidebarAgentUpdatePill draws a quiet clickable pill above the sidebar
-// footer when one or more enabled CLI agents have updates available or are
-// currently updating. Clicking opens Settings -> Agents.
+// footer when one or more CLI agents are installing, updating, or have updates
+// available. Clicking opens Settings -> Agents.
 func (a *App) renderSidebarAgentUpdatePill(pal components.Palette) {
 	if !a.shouldShowSidebarAgentUpdatePill() {
 		return
 	}
 
+	installing := a.installingAgentProviders()
 	updating := a.updatingAgentProviders()
 	avail := a.enabledAvailableAgentUpdates()
 
 	var label string
-	isUpdating := len(updating) > 0
-	if isUpdating {
+	isBusy := len(installing) > 0 || len(updating) > 0
+	if len(installing) > 0 {
+		if len(installing) == 1 {
+			label = a.tf("settings.agents.sidebarInstallingOne", map[string]any{"agent": providerShortName(installing[0])})
+		} else {
+			label = a.tf("settings.agents.sidebarInstallingMany", map[string]any{"count": len(installing)})
+		}
+	} else if len(updating) > 0 {
 		if len(updating) == 1 {
 			label = a.tf("settings.agents.sidebarUpdatingOne", map[string]any{"agent": providerShortName(updating[0])})
 		} else {
@@ -486,7 +685,7 @@ func (a *App) renderSidebarAgentUpdatePill(pal components.Palette) {
 			})
 		btn.Children(func() {
 			ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-				if isUpdating {
+				if isBusy {
 					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
 				} else {
 					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))

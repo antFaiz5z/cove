@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -225,6 +226,65 @@ func TestDroidACPTurnAndApproval(t *testing.T) {
 	}
 	if !gotDone {
 		t.Fatal("missing EventDone")
+	}
+}
+
+func TestDroidModelMetadata(t *testing.T) {
+	models, err := parseDroidModels([]byte(`{"models":[
+		{"id":"sample","displayName":"Example","tokenMultiplier":0.544,
+		 "supportedReasoningEfforts":["off","low","low","medium","high"],
+		 "disabledReasoningEfforts":["medium"],"defaultReasoningEffort":"high"},
+		{"id":"mock","isCustom":true,"tokenMultiplier":1},
+		{"id":"custom:legacy","tokenMultiplier":1},
+		{"id":"unknown"},
+		{"id":"unavailable","disabled":true,"tokenMultiplier":4}
+	]}`))
+	if err != nil || len(models) != 4 {
+		t.Fatalf("Droid models = %+v, err = %v", models, err)
+	}
+	got := models[0]
+	if got.ID != "sample" || got.Label != "Example" || got.TokenMultiplier != 0.544 ||
+		got.DefaultEffort != "high" || len(got.Efforts) != 2 || got.Efforts[0].Level != "low" || got.Efforts[1].Level != "high" {
+		t.Errorf("unexpected model metadata: %+v", got)
+	}
+	for _, model := range models[1:] {
+		if model.TokenMultiplier != 0 {
+			t.Errorf("unexpected multiplier for %q: %v", model.ID, model.TokenMultiplier)
+		}
+	}
+}
+
+func TestDroidModelCatalog(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell launcher")
+	}
+	dir := t.TempDir()
+	t.Setenv("FACTORY_HOME", dir)
+	t.Setenv("MOCK_WORKSPACE", dir)
+	bin := filepath.Join(dir, "droid")
+	const script = `#!/bin/sh
+[ . -ef "$MOCK_WORKSPACE" ] || exit 1
+[ "$*" = "exec --input-format stream-jsonrpc --output-format stream-jsonrpc" ] || exit 1
+IFS= read -r request || exit 1
+for field in '"id":"1"' '"type":"request"' '"factoryApiVersion":"1.0.0"' '"method":"droid.list_models"' '"params":{}'; do
+  case "$request" in *"$field"*) ;; *) exit 1 ;; esac
+done
+printf '%s\n' '{"jsonrpc":"2.0","type":"notification","method":"droid.session_notification"}'
+printf '%s\n' '{"jsonrpc":"2.0","type":"response","id":"1","result":{"models":[{"id":"sample","tokenMultiplier":1.2}]}}'
+IFS= read -r request
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"model":"sample","customModels":[{"id":"custom:local"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	models, err := FetchWorkspaceModels(context.Background(), ProviderDroid, bin, dir)
+	if err != nil || len(models) != 3 {
+		t.Fatalf("Droid model catalog = %+v, err = %v", models, err)
+	}
+	if models[0].ID != "" || models[1].ID != "sample" || models[1].TokenMultiplier != 1.2 || models[2].ID != "custom:local" {
+		t.Errorf("unexpected merged catalog: %+v", models)
 	}
 }
 

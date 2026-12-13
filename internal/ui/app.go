@@ -184,8 +184,10 @@ type App struct {
 	remoteImageCache      imageCache
 	lightboxImage         *cachedImage
 	remoteImageClient     *http.Client
+	renderingPane         *ChatPane
 	renderingThread       *Thread
 	renderingWorktreePath string
+	renderingMDOpts       *markdown.Options
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
 	revealFileFunc        func(path string)
 	notifyFunc            func(mygo.NotificationOptions)

@@ -8,6 +8,7 @@ import (
 	"cove/internal/core"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 type activityGroup struct {
@@ -113,5 +114,20 @@ func (a *App) bindRenderThread(t *Thread) func() {
 	}
 	return func() {
 		a.renderingThread, a.renderingWorktreePath = prevThread, prevPath
+	}
+}
+
+func (a *App) bindRenderMarkdownContext(pane *ChatPane, t *Thread, opts *markdown.Options) func() {
+	prevPane, prevThread, prevPath, prevOpts := a.renderingPane, a.renderingThread, a.renderingWorktreePath, a.renderingMDOpts
+	a.renderingPane = pane
+	a.renderingThread = t
+	if t != nil {
+		a.renderingWorktreePath = t.WorktreePath
+	}
+	if opts != nil {
+		a.renderingMDOpts = opts
+	}
+	return func() {
+		a.renderingPane, a.renderingThread, a.renderingWorktreePath, a.renderingMDOpts = prevPane, prevThread, prevPath, prevOpts
 	}
 }

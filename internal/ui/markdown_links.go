@@ -790,11 +790,11 @@ func (a *App) markdownLinkOptions(base *markdown.Options, pane *ChatPane, th *Th
 	}
 	opts.OnLink = func(dest string) { a.openMarkdownLinkFrom(pane, th, dest) }
 	opts.LinkMenu = func(m *ui.Menu, dest string) { a.buildMarkdownLinkMenuFrom(m, pane, th, dest) }
-	if block := base.Block; block != nil && th != nil {
+	if block := base.Block; block != nil {
 		// Stream can build new blocks on later frames, after renderMessage
 		// has restored the previous thread and focus has moved to another pane.
 		opts.Block = func(d *parser.Document, i int) bool {
-			defer a.bindRenderThread(th)()
+			defer a.bindRenderMarkdownContext(pane, th, base)()
 			return block(d, i)
 		}
 	}

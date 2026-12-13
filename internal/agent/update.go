@@ -43,12 +43,13 @@ const (
 	InstallMethodUnknown      InstallMethod = "unknown"
 )
 
-// UpdatePlan describes the exact local command Cove will run to upgrade a CLI.
+// UpdatePlan describes the exact local command Cove will run to install or upgrade a CLI.
 type UpdatePlan struct {
 	Provider       Provider
 	Method         InstallMethod
 	Command        string
 	Args           []string
+	Env            []string
 	DisplayCommand string
 }
 
@@ -79,6 +80,8 @@ type CLIUpdater struct {
 	LookPath       func(string) (string, error)
 	ProbeVersionFn func(ctx context.Context, provider Provider, binPath string) (string, error)
 	RunUpdateFn    func(ctx context.Context, plan UpdatePlan, onLog func(string)) error
+	DetectCLIsFn   func() map[Provider]CLIStatus
+	ProbeAuthFn    func(Provider) AuthStatus
 }
 
 // NewCLIUpdater constructs a production CLIUpdater with sensible timeouts.
@@ -939,6 +942,9 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 	cmd := newAgentProcess(exec.Command(plan.Command, plan.Args...))
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")
+	if len(plan.Env) > 0 {
+		cmd.Env = append(cmd.Env, plan.Env...)
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

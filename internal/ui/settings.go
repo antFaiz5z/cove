@@ -885,7 +885,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 	anyMatch := false
 	for _, m := range availableModels {
 		modelText, _, _ := a.settingsDefaultModelDisplay(pal, m.Provider)
-		if quotaMatch || matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "更新", "版本") {
+		if quotaMatch || matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
 			anyMatch = true
 			break
 		}
@@ -956,7 +956,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			desc := a.t(m.DescKey)
 			prov := m.Provider
 			modelText, modelIcon, modelIconColor := a.settingsDefaultModelDisplay(pal, prov)
-			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "更新", "版本") {
+			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
@@ -1003,6 +1003,8 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 											components.Badge(pal.WarningBg, pal.Warning, a.t("settings.agents.authMissing"))
 										}
 									}
+								} else if !installed && !inWSL && known {
+									a.renderAgentInlineInstallMeta(pal, updEntry)
 								}
 							})
 							ui.Text(desc).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true))
@@ -1014,7 +1016,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 						} else if installed {
 							a.renderAgentInlineUpdateControls(pal, m, known, updEntry)
 						} else if known {
-							components.Badge(pal.WarningBg, pal.Warning, a.t("cli.missing"))
+							a.renderAgentInlineInstallControls(pal, m, updEntry)
 						}
 						a.renderAgentToggle(pal, m)
 					})
@@ -1062,7 +1064,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 					})
 				}
 				a.renderAgentQuota(pal, m, installed)
-				if installed {
+				if !inWSL {
 					a.renderSettingsAgentUpdateLogs(pal, prov, updEntry)
 				}
 			})
@@ -1103,6 +1105,17 @@ func (a *App) renderAgentInlineVersionMeta(pal components.Palette, entry *AgentU
 		ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
 		ver := formatAgentVersion(entry.CurrentVersion)
 		ui.Text(a.tf("settings.agents.updatedTo", map[string]any{"version": ver})).Style(
+			s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Success), s.SingleLine(true),
+		)
+
+	case AgentUpdateInstalled:
+		ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))
+		ver := formatAgentVersion(entry.CurrentVersion)
+		lbl := a.t("cli.installed")
+		if ver != "" {
+			lbl = a.tf("settings.agents.installedVersion", map[string]any{"version": ver})
+		}
+		ui.Text(lbl).Style(
 			s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Success), s.SingleLine(true),
 		)
 
@@ -1265,7 +1278,7 @@ func (a *App) renderAgentInlineUpdateControls(pal components.Palette, m modelOpt
 		components.Badge(pal.SuccessBg, pal.Success, a.t("settings.agents.upToDate"))
 		a.renderAgentCheckIconButton(pal, m)
 
-	case AgentUpdateUpdated:
+	case AgentUpdateUpdated, AgentUpdateInstalled:
 		a.renderAgentCheckIconButton(pal, m)
 
 	default:
@@ -1296,6 +1309,158 @@ func (a *App) renderAgentCheckIconButton(pal components.Palette, m modelOption) 
 	chkBtn.Children(func() {
 		ui.Icon(icons.refresh).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 	})
+}
+
+func (a *App) renderAgentInlineInstallMeta(pal components.Palette, entry *AgentUpdateEntry) {
+	phase := AgentUpdateIdle
+	if entry != nil {
+		phase = entry.Phase
+	}
+	switch phase {
+	case AgentUpdateInstalling:
+		ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextSecondary))
+		ui.Text(a.t("settings.agents.installing")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+	case AgentUpdateError:
+		ui.Icon(icons.alertCircle).Style(s.FontSize(11), s.TextColor(pal.Danger))
+		ui.Text(a.t("settings.agents.installFailed")).Style(s.FontSize(11), s.TextColor(pal.Danger), s.SingleLine(true))
+	default:
+		ui.Text(a.t("cli.missing")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+	}
+}
+
+func (a *App) renderAgentInlineInstallControls(pal components.Palette, m modelOption, entry *AgentUpdateEntry) {
+	c := ui.Current()
+	prov := m.Provider
+	phase := AgentUpdateIdle
+	if entry != nil {
+		phase = entry.Phase
+	}
+
+	if entry != nil && len(entry.Logs) > 0 {
+		logLbl := a.t("settings.agents.showLogs")
+		if entry.LogsOpen {
+			logLbl = a.t("settings.agents.hideLogs")
+		}
+		logBtn := ui.ButtonBase().Key("agent-upd-logs-toggle-"+string(prov)).
+			Label(m.Name+" "+logLbl).
+			Style(
+				s.Padding(3, 7),
+				s.Radius(7),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceHover)),
+				components.HoverTransition,
+			).
+			OnClick(func() {
+				entry.LogsOpen = !entry.LogsOpen
+				a.markSettings()
+			})
+		logBtn.Children(func() {
+			ui.Text(logLbl).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+		})
+	}
+
+	if phase != AgentUpdateInstalling {
+		if installCmd := a.AgentInstallCommandPreview(prov); installCmd != "" {
+			copyKey := "copy-install-cmd-" + string(prov)
+			copied := a.isCopied(copyKey)
+			copyBtn := ui.ButtonBase().Key("agent-inst-copy-"+string(prov)).
+				Label(a.tf("settings.agents.copyInstallCmdLabel", map[string]any{"agent": m.Name})).
+				Style(
+					s.Width(24),
+					s.Height(24),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(pal.SurfaceHover)),
+					components.HoverTransition,
+				).
+				OnClick(func() {
+					c.WriteClipboard(installCmd)
+					a.markCopied(copyKey)
+					c.Toast(a.t("toast.installCmdCopied"))
+				})
+			copyBtn.Children(func() {
+				ic := icons.copyIcon
+				col := pal.TextMuted
+				if copied {
+					ic = icons.check
+					col = pal.Success
+				}
+				ui.Icon(ic).ContentTransition(ui.ContentTransition{}).Style(s.FontSize(12), s.TextColor(col))
+			})
+		}
+	}
+
+	switch phase {
+	case AgentUpdateInstalling:
+		cancelBtn := ui.ButtonBase().Key("agent-inst-cancel-"+string(prov)).
+			Label(a.tf("settings.agents.cancelInstallLabel", map[string]any{"agent": m.Name})).
+			Style(
+				s.Padding(4, 9),
+				s.Radius(8),
+				s.Background(pal.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)),
+				components.HoverTransition,
+			).
+			OnClick(func() {
+				a.CancelAgentInstall(prov)
+			})
+		cancelBtn.Children(func() {
+			ui.Text(a.t("rename.cancel")).Style(s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+		})
+
+	case AgentUpdateError:
+		retryBtn := ui.ButtonBase().Key("agent-inst-retry-"+string(prov)).
+			Label(a.tf("settings.agents.retryInstallLabel", map[string]any{"agent": m.Name})).
+			Style(
+				s.Padding(4, 9),
+				s.Radius(8),
+				s.Background(pal.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.Gap(4),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong)),
+				components.HoverTransition,
+			).
+			OnClick(func() {
+				a.InstallAgent(prov)
+			})
+		retryBtn.Children(func() {
+			ui.Icon(icons.refresh).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+			ui.Text(a.t("update.retry")).Style(s.FontSize(11), s.TextColor(pal.Text), s.SingleLine(true))
+		})
+
+	default:
+		instBtn := ui.ButtonBase().Key("agent-inst-run-"+string(prov)).
+			Label(a.tf("settings.agents.installAgentLabel", map[string]any{"agent": m.Name})).
+			Style(
+				s.Padding(4, 10),
+				s.Radius(8),
+				s.Background(pal.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.Gap(5),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowSoft})),
+				components.HoverTransition,
+				components.PressScale(0.97),
+			).
+			OnClick(func() {
+				a.InstallAgent(prov)
+			})
+		instBtn.Children(func() {
+			ui.Icon(icons.arrowDown).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+			ui.Text(a.t("settings.agents.installNow")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+		})
+	}
 }
 
 func (a *App) renderSettingsAgentUpdateLogs(pal components.Palette, prov Provider, entry *AgentUpdateEntry) {

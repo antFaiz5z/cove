@@ -122,8 +122,14 @@ func probeACPModelsInDir(ctx context.Context, binPath string, args []string, pro
 }
 
 type modelProbeRPC struct {
-	call   func(method string, params any) (json.RawMessage, error)
-	notify func(method string) error
+	request func(build func(id int64) map[string]any) (json.RawMessage, error)
+	notify  func(method string) error
+}
+
+func (rpc modelProbeRPC) call(method string, params any) (json.RawMessage, error) {
+	return rpc.request(func(id int64) map[string]any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+	})
 }
 
 // Model probes issue one request at a time and have their own short-lived process.
@@ -191,11 +197,10 @@ func withModelProbe(ctx context.Context, cmd *agentProcess, probe func(modelProb
 		notify: func(method string) error {
 			return encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": method})
 		},
-		call: func(method string, params any) (json.RawMessage, error) {
+		request: func(build func(int64) map[string]any) (json.RawMessage, error) {
 			nextID++
-			if err := encoder.Encode(map[string]any{
-				"jsonrpc": "2.0", "id": nextID, "method": method, "params": params,
-			}); err != nil {
+			request := build(nextID)
+			if err := encoder.Encode(request); err != nil {
 				return nil, err
 			}
 			for {
@@ -211,7 +216,7 @@ func withModelProbe(ctx context.Context, cmd *agentProcess, probe func(modelProb
 						continue
 					}
 					if msg.Error != nil {
-						return nil, fmt.Errorf("%s: %s", method, msg.Error.Message)
+						return nil, fmt.Errorf("%s: %s", request["method"], msg.Error.Message)
 					}
 					return msg.Result, nil
 				case <-ctx.Done():

@@ -28,13 +28,14 @@ type EffortOption struct {
 // ModelChoice describes one grouped LLM model family for a local CLI provider.
 // An empty ID means "use the CLI's configured default model".
 type ModelChoice struct {
-	ServiceTiers   []ServiceTier
-	ConfiguredTier string
-	ID             string         // Base or default CLI model ID
-	Label          string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
-	IconKind       string         // "gemini", "claude", "codex", "antigravity"
-	DefaultEffort  string         // Default effort level shown inline (e.g. "high", "medium")
-	Efforts        []EffortOption // Optional thinking-effort submenu choices
+	ServiceTiers    []ServiceTier
+	ConfiguredTier  string
+	ID              string         // Base or default CLI model ID
+	Label           string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
+	TokenMultiplier float64        // Relative token usage reported by the CLI, zero when unavailable.
+	IconKind        string         // "gemini", "claude", "codex", "antigravity"
+	DefaultEffort   string         // Default effort level shown inline (e.g. "high", "medium")
+	Efforts         []EffortOption // Optional thinking-effort submenu choices
 }
 
 // Standard effort tiers shared across Claude, Codex, OpenCode, and Hermes models.
@@ -1296,8 +1297,8 @@ func ParseDSHSettingsModels(raw []byte) []ModelChoice {
 	return out
 }
 
-// FetchDroidModels discovers models from a live `droid exec --output-format acp`
-// probe (when installed) plus Factory Droid's local settings files
+// FetchDroidModels discovers models from Droid's catalog (falling back to ACP)
+// plus Factory Droid's local settings files
 // (`$FACTORY_HOME` or `~/.factory`: `settings.local.json`, `settings.json`),
 // merging them ahead of the built-in defaults.
 func FetchDroidModels(ctx context.Context) ([]ModelChoice, error) {
@@ -1308,8 +1309,9 @@ func FetchDroidModels(ctx context.Context) ([]ModelChoice, error) {
 func fetchDroidModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
 	var discovered []ModelChoice
 	if bin != "" {
-		if probed, err := probeACPModelsInDir(ctx, bin, buildDroidACPArgs(RunRequest{}), "droid", workDir, nil); err == nil {
-			discovered = append(discovered, probed...)
+		discovered, _ = probeDroidModels(ctx, bin, workDir)
+		if len(discovered) == 0 {
+			discovered, _ = probeACPModelsInDir(ctx, bin, buildDroidACPArgs(RunRequest{}), ProviderDroid, workDir, nil)
 		}
 	}
 

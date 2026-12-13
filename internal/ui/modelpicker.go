@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"cove/internal/agent"
@@ -1263,6 +1264,12 @@ func (a *App) renderModelChoiceList(
 					label = a.t("model.default")
 				}
 				ic, icColor := modelIconAndColor(choice.IconKind, pal)
+				multiplier := ""
+				rowLabel := label
+				if choice.TokenMultiplier > 0 {
+					multiplier = strconv.FormatFloat(choice.TokenMultiplier, 'f', -1, 64) + "×"
+					rowLabel += " " + multiplier
+				}
 
 				// Inline muted effort hint beside the model name (e.g. "Gemini 4 Neon  High").
 				inlineEffort := ""
@@ -1292,7 +1299,7 @@ func (a *App) renderModelChoiceList(
 				}
 				var row ui.Element
 				row = ui.ButtonBase().Key(keyPrefix + string(viewingProv) + "-" + choice.ID).
-					Label(label).
+					Label(rowLabel).
 					Style(rowAttrs...).
 					OnHover(func(in bool) {
 						if !in {
@@ -1336,10 +1343,16 @@ func (a *App) renderModelChoiceList(
 							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 						}
 					})
+					if multiplier != "" {
+						ui.Text(multiplier).Style(s.FontSize(12), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
+					}
 					if hasEfforts {
 						ui.Icon(icons.chevronR).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					} else if selected {
 						ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Success))
+					} else if multiplier != "" {
+						// Reserve the checkmark slot so multipliers stay aligned as selection changes.
+						ui.Box().Style(s.Width(12), s.NoShrink(true))
 					}
 				})
 			}

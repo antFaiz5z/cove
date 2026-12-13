@@ -323,3 +323,228 @@ func TestAgentUpdateErrorRetryAndCancel(t *testing.T) {
 	waitForAgentPhase(t, app, tester, ProviderCodex, AgentUpdateAvailable)
 	close(blockCh)
 }
+
+func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
+	var mu sync.Mutex
+	openCodeInstalled := false
+	failOpenCodeOnce := true
+	hermesBlockCh := make(chan struct{})
+	hermesStartedCh := make(chan struct{}, 1)
+	var ranPlans []agent.UpdatePlan
+
+	updater := &agent.CLIUpdater{
+		LookPath: func(name string) (string, error) {
+			switch name {
+			case "curl":
+				return "/usr/bin/curl", nil
+			case "bash":
+				return "/bin/bash", nil
+			case "sh":
+				return "/bin/sh", nil
+			case "pwsh.exe", "powershell.exe":
+				return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, nil
+			case "npm":
+				return "/usr/local/bin/npm", nil
+			default:
+				return "", errors.New("not found")
+			}
+		},
+		ProbeVersionFn: func(ctx context.Context, p agent.Provider, binPath string) (string, error) {
+			if p == agent.ProviderOpenCode {
+				return "1.22.0", nil
+			}
+			return "1.0.0", nil
+		},
+		ProbeAuthFn: func(p agent.Provider) agent.AuthStatus {
+			if p == agent.ProviderOpenCode {
+				return agent.AuthStatus{Provider: p, State: agent.AuthStateUnauthenticated}
+			}
+			return agent.AuthStatus{Provider: p, State: agent.AuthStateUnknown}
+		},
+		DetectCLIsFn: func() map[agent.Provider]agent.CLIStatus {
+			mu.Lock()
+			defer mu.Unlock()
+			out := map[agent.Provider]agent.CLIStatus{
+				agent.ProviderClaude: {Provider: agent.ProviderClaude, Binary: "claude", Installed: true, Path: "/Users/dev/.local/bin/claude"},
+				agent.ProviderHermes: {Provider: agent.ProviderHermes, Binary: "hermes", Installed: false},
+				agent.ProviderZCode:  {Provider: agent.ProviderZCode, Binary: "zcode", Installed: false},
+			}
+			if openCodeInstalled {
+				out[agent.ProviderOpenCode] = agent.CLIStatus{
+					Provider:  agent.ProviderOpenCode,
+					Binary:    "opencode",
+					Installed: true,
+					Path:      "/Users/dev/.opencode/bin/opencode",
+				}
+			} else {
+				out[agent.ProviderOpenCode] = agent.CLIStatus{
+					Provider:  agent.ProviderOpenCode,
+					Binary:    "opencode",
+					Installed: false,
+				}
+			}
+			return out
+		},
+		RunUpdateFn: func(ctx context.Context, plan agent.UpdatePlan, onLog func(string)) error {
+			mu.Lock()
+			ranPlans = append(ranPlans, plan)
+			mu.Unlock()
+			switch plan.Provider {
+			case agent.ProviderOpenCode:
+				mu.Lock()
+				shouldFail := failOpenCodeOnce
+				failOpenCodeOnce = false
+				mu.Unlock()
+				if shouldFail {
+					if onLog != nil {
+						onLog("curl: (6) Could not resolve host")
+					}
+					return errors.New("network unreachable")
+				}
+				if onLog != nil {
+					onLog("Downloading OpenCode v1.22.0…")
+					onLog("Installed to ~/.opencode/bin/opencode")
+				}
+				mu.Lock()
+				openCodeInstalled = true
+				mu.Unlock()
+				return nil
+
+			case agent.ProviderZCode:
+				// Succeeds without putting zcode on PATH to test post-install detection guard.
+				if onLog != nil {
+					onLog("Installed zcode-app-cli")
+				}
+				return nil
+
+			case agent.ProviderHermes:
+				select {
+				case hermesStartedCh <- struct{}{}:
+				default:
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-hermesBlockCh:
+					return nil
+				}
+			}
+			return nil
+		},
+	}
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.AgentUpdater = updater
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+		agent.ProviderClaude:   {Provider: agent.ProviderClaude, Binary: "claude", Installed: true, Path: "/Users/dev/.local/bin/claude"},
+		agent.ProviderOpenCode: {Provider: agent.ProviderOpenCode, Binary: "opencode", Installed: false},
+		agent.ProviderHermes:   {Provider: agent.ProviderHermes, Binary: "hermes", Installed: false},
+		agent.ProviderZCode:    {Provider: agent.ProviderZCode, Binary: "zcode", Installed: false},
+	}
+	app.EnabledAgents = map[Provider]bool{
+		ProviderClaude: true,
+	}
+	app.agentUpdateChecked = true
+
+	app.SettingsSection = settingsSecAgents
+	app.OpenSettings()
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-agent-install-idle-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-agent-install-idle-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		app.Sync()
+		tester.Frame()
+	}
+
+	// Copy install command button shows toast without starting installation.
+	if err := tester.Click("复制 OpenCode 安装命令"); err != nil {
+		t.Fatalf("click copy OpenCode install command: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("已复制安装命令") {
+		t.Fatalf("expected copied install command toast")
+	}
+
+	// Click Install OpenCode -> fails first time -> shows error + Retry button.
+	if err := tester.Click("安装 OpenCode"); err != nil {
+		t.Fatalf("click 安装 OpenCode: %v", err)
+	}
+	waitForAgentPhase(t, app, tester, ProviderOpenCode, AgentUpdateError)
+	tester.Frame()
+	if !tester.HasText("安装失败") || !tester.HasText("network unreachable") {
+		t.Fatalf("expected install failure status and error message in inset")
+	}
+
+	// Retry OpenCode install -> succeeds, detects CLI, enables agent, shows version + auth badge.
+	if err := tester.Click("重试安装 OpenCode"); err != nil {
+		t.Fatalf("click 重试安装 OpenCode: %v", err)
+	}
+	waitForAgentPhase(t, app, tester, ProviderOpenCode, AgentUpdateInstalled)
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	if !app.CLIStatus[agent.ProviderOpenCode].Installed {
+		t.Fatalf("expected OpenCode CLIStatus.Installed=true after install")
+	}
+	if !app.EnabledAgents[ProviderOpenCode] {
+		t.Fatalf("expected newly installed OpenCode to be auto-enabled")
+	}
+	if !tester.HasText("已安装 v1.22.0") {
+		t.Fatalf("expected '已安装 v1.22.0' after OpenCode install")
+	}
+	if !tester.HasText("需登录") {
+		t.Fatalf("expected '需登录' auth badge after installing unauthenticated OpenCode")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-agent-installed-light-zh.png"), tester.Image())
+	}
+
+	// ZCode installer exits 0 without placing binary on PATH -> surfaces installNotDetected error.
+	if err := tester.Click("安装 ZCode"); err != nil {
+		t.Fatalf("click 安装 ZCode: %v", err)
+	}
+	waitForAgentPhase(t, app, tester, ProviderZCode, AgentUpdateError)
+	tester.Frame()
+	if !strings.Contains(app.AgentUpdates[ProviderZCode].ErrorMsg, "zcode") {
+		t.Fatalf("expected missing binary hint for zcode, got %q", app.AgentUpdates[ProviderZCode].ErrorMsg)
+	}
+
+	// Start Hermes install -> close Settings -> sidebar shows quiet installing pill -> return and cancel.
+	if err := tester.Click("安装 Hermes"); err != nil {
+		t.Fatalf("click 安装 Hermes: %v", err)
+	}
+	select {
+	case <-hermesStartedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for Hermes install to start")
+	}
+	tester.Frame()
+	app.closeSettings()
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText("正在安装 Hermes…") {
+		t.Fatalf("expected sidebar pill '正在安装 Hermes…' while Hermes is installing")
+	}
+	if err := tester.Click("正在安装 Hermes…"); err != nil {
+		t.Fatalf("click sidebar installing pill: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("取消安装 Hermes"); err != nil {
+		t.Fatalf("click 取消安装 Hermes: %v", err)
+	}
+	waitForAgentPhase(t, app, tester, ProviderHermes, AgentUpdateIdle)
+	close(hermesBlockCh)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ranPlans) < 4 {
+		t.Fatalf("expected at least 4 install executions, got %d", len(ranPlans))
+	}
+}

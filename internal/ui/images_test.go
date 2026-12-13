@@ -1010,3 +1010,202 @@ func TestRemoteImageCacheKeepsLargeVector(t *testing.T) {
 		t.Fatal("vector dimensions should not cause a decode on every frame")
 	}
 }
+
+func TestMixedParagraphListImagesRenderInline(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+	img1 := filepath.Join(tmp, "cove-agent-install-idle-light-zh.png")
+	img2 := filepath.Join(tmp, "cove-agent-install-idle-dark-zh.png")
+	img3 := filepath.Join(tmp, "cove-agent-installed-light-zh.png")
+	red := color.RGBA{R: 220, G: 45, B: 45, A: 255}
+	green := color.RGBA{R: 40, G: 185, B: 75, A: 255}
+	blue := color.RGBA{R: 45, G: 110, B: 230, A: 255}
+	writeSolidPNG(t, img1, 240, 120, red, now)
+	writeSolidPNG(t, img2, 240, 120, green, now)
+	writeSolidPNG(t, img3, 240, 120, blue, now)
+
+	md := "本次生成的 3 张新截图如下：\n\n" +
+		"1. 浅色模式・未安装状态（复制命令 + 安装按钮）  \n" +
+		"   [cove-agent-install-idle-light-zh.png](" + testFileURL(img1) + ")  \n" +
+		"   ![Settings Agents 未安装浅色模式](" + testFileURL(img1) + ")\n" +
+		"2. 深色模式・未安装状态  \n" +
+		"   [cove-agent-install-idle-dark-zh.png](" + testFileURL(img2) + ")  \n" +
+		"   ![Settings Agents 未安装深色模式](" + testFileURL(img2) + ")\n" +
+		"3. 安装完成态\n" +
+		"   [cove-agent-installed-light-zh.png](" + testFileURL(img3) + ")\n" +
+		"   ![Settings Agents 安装完成态](" + testFileURL(img3) + ")\n"
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{ID: "m-u1", IsUser: true, Text: "截图看看"},
+		{ID: "m-a1", Text: md},
+	}
+
+	app.Sync()
+	tester.Frame()
+
+	// Fallback "[alt]" text must NOT appear when images render inline.
+	if tester.HasText("[Settings Agents 未安装浅色模式]") {
+		t.Fatalf("expected inline image to render instead of fallback [alt] text")
+	}
+
+	frame := tester.Image()
+	checks := []struct {
+		label string
+		want  color.RGBA
+	}{
+		{"Settings Agents 未安装浅色模式", red},
+		{"Settings Agents 未安装深色模式", green},
+		{"Settings Agents 安装完成态", blue},
+	}
+	for _, tc := range checks {
+		rect, ok := tester.Find(tc.label)
+		if !ok {
+			t.Fatalf("expected mixed-paragraph list image %q to render", tc.label)
+		}
+		px := sampleCenterRGBA(frame, rect)
+		if px != tc.want {
+			t.Fatalf("image %q center pixel = %+v, want %+v (bounds=%+v)", tc.label, px, tc.want, rect)
+		}
+	}
+
+	// Clicking an inline list image opens Lightbox with all 3 images.
+	if err := tester.Click("Settings Agents 未安装浅色模式"); err != nil {
+		t.Fatalf("click mixed-paragraph image: %v", err)
+	}
+	if app.LightboxImagePath != img1 || !slices.Equal(app.LightboxImages, []string{img1, img2, img3}) {
+		t.Fatalf("expected lightbox at %q with 3 images, got path=%q list=%v", img1, app.LightboxImagePath, app.LightboxImages)
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+
+	// Images already rendered inline should not duplicate into the bottom gallery.
+	if linked := extractLinkedLocalImages(md, tmp); len(linked) != 0 {
+		t.Fatalf("expected 0 duplicate gallery images, got %v", linked)
+	}
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-mixed-list-images-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		app.Sync()
+		tester.Frame()
+		savePNG(t, filepath.Join(dir, "cove-mixed-list-images-dark-zh.png"), tester.Image())
+	}
+}
+
+func TestMixedParagraphInlineQuoteAndLinkedImages(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+	inlineImg := filepath.Join(tmp, "dir space", "截图.png")
+	quoteImg := filepath.Join(tmp, "quote.png")
+	linkedImg := filepath.Join(tmp, "badge.png")
+	red := color.RGBA{R: 215, G: 50, B: 50, A: 255}
+	green := color.RGBA{R: 45, G: 190, B: 85, A: 255}
+	blue := color.RGBA{R: 50, G: 115, B: 230, A: 255}
+	writeSolidPNG(t, inlineImg, 180, 90, red, now)
+	writeSolidPNG(t, quoteImg, 180, 90, green, now)
+	writeSolidPNG(t, linkedImg, 160, 60, blue, now)
+
+	// Percent-encoded non-file:// path + query string, inline text before/after,
+	// blockquote mixed paragraph, and linked image.
+	md := "说明：![EncodedShot](dir%20space/%E6%88%AA%E5%9B%BE.png?v=1) - 后续说明\n\n" +
+		"> 引用说明  \n" +
+		"> ![QuoteShot](" + filepath.ToSlash(quoteImg) + ")\n\n" +
+		"[![BadgeShot](" + filepath.ToSlash(linkedImg) + ")](https://example.com/build)"
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	var openedExternal []string
+	app.openURLFunc = func(u string) { openedExternal = append(openedExternal, u) }
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	th.Messages = []*Message{
+		{ID: "m-a1", Text: md},
+	}
+
+	app.Sync()
+	tester.Frame()
+
+	frame := tester.Image()
+	for _, tc := range []struct {
+		label string
+		want  color.RGBA
+	}{
+		{"EncodedShot", red},
+		{"QuoteShot", green},
+		{"BadgeShot", blue},
+	} {
+		rect, ok := tester.Find(tc.label)
+		if !ok {
+			t.Fatalf("expected image %q to render", tc.label)
+		}
+		if px := sampleCenterRGBA(frame, rect); px != tc.want {
+			t.Fatalf("image %q pixel = %+v, want %+v", tc.label, px, tc.want)
+		}
+	}
+	if !tester.HasText("- 后续说明") {
+		t.Fatalf("expected trailing '- 后续说明' to stay literal paragraph text, not turn into a list")
+	}
+
+	// Clicking a linked image whose link points to an external web URL opens that URL.
+	if err := tester.Click("BadgeShot"); err != nil {
+		t.Fatalf("click linked image: %v", err)
+	}
+	if len(openedExternal) != 1 || openedExternal[0] != "https://example.com/build" {
+		t.Fatalf("expected clicking linked image to open https://example.com/build, got %v", openedExternal)
+	}
+}
+
+func TestTableCellLocalImageFallsBackToMessageGallery(t *testing.T) {
+	tmp := t.TempDir()
+	tableImg := filepath.Join(tmp, "table-shot.png")
+	writeSolidPNG(t, tableImg, 200, 120, color.RGBA{R: 40, G: 130, B: 220, A: 255}, time.Now())
+
+	md := "| Variant | Preview |\n" +
+		"| --- | --- |\n" +
+		"| Light | ![TableShot](" + testFileURL(tableImg) + ") |\n"
+
+	got := extractLinkedLocalImages(md, tmp)
+	if !slices.Equal(got, []string{tableImg}) {
+		t.Fatalf("extractLinkedLocalImages(table) = %v, want [%q]", got, tableImg)
+	}
+}
+
+func TestStreamedMixedParagraphListImageTransitionsFromPendingToRendered(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "stream-shot.png")
+	teal := color.RGBA{R: 35, G: 175, B: 165, A: 255}
+	writeSolidPNG(t, imgPath, 200, 100, teal, time.Now())
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.WorktreePath = tmp
+	msg := &Message{
+		ID:           "m-stream-mixed",
+		ThinkingLive: true,
+		Text:         "1. 浅色模式  \n   [stream-shot.png](" + testFileURL(imgPath) + ")  \n   ![StreamedMixed](stream-sh",
+	}
+	th.Messages = []*Message{msg}
+
+	app.Sync()
+	tester.Advance(time.Second)
+	if tester.HasText("[StreamedMixed]") {
+		t.Fatalf("expected streaming mixed-paragraph image to use placeholder pill instead of [alt] text")
+	}
+
+	// Finish streaming the image destination.
+	msg.Text = "1. 浅色模式  \n   [stream-shot.png](" + testFileURL(imgPath) + ")  \n   ![StreamedMixed](" + testFileURL(imgPath) + ")"
+	msg.ThinkingLive = false
+	app.markChat()
+	tester.Advance(time.Second)
+
+	rect, ok := tester.Find("StreamedMixed")
+	if !ok {
+		t.Fatalf("expected streamed mixed-paragraph image to render after completion")
+	}
+	if px := sampleCenterRGBA(tester.Image(), rect); px != teal {
+		t.Fatalf("streamed mixed-paragraph image pixel = %+v, want %+v", px, teal)
+	}
+}

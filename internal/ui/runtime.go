@@ -305,6 +305,15 @@ func (a *App) RefreshCLIStatus() {
 func (a *App) applyCLIStatus(status map[agent.Provider]agent.CLIStatus) {
 	firstSetup := a.ShowOnboarding && a.CLIStatus == nil
 	a.CLIStatus = status
+	// Clear stale install errors once a CLI is detected (e.g. after manual install + Re-detect).
+	for provider, cli := range status {
+		if cli.Installed {
+			if entry := a.AgentUpdates[Provider(provider)]; entry != nil && entry.Phase == AgentUpdateError && entry.CurrentVersion == "" {
+				entry.Phase = AgentUpdateIdle
+				entry.ErrorMsg = ""
+			}
+		}
+	}
 	a.refreshAgentQuotas(false)
 	if firstSetup {
 		// Seed the wizard once so later detection preserves the user's choices.

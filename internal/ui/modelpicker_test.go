@@ -308,6 +308,62 @@ fi
 	}
 }
 
+func TestDroidModelMultipliers(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			app, tester := newHeadlessApp(locale == "zh-Hans", locale)
+			defer app.Close()
+			thread := app.activeThread()
+			thread.Provider, thread.ModelID = ProviderDroid, ""
+			app.EnabledAgents[ProviderDroid] = true
+			app.ProviderModels[ProviderDroid] = []agent.ModelChoice{
+				{IconKind: "droid"},
+				{ID: "sample", Label: "Sample Model", IconKind: "droid", TokenMultiplier: 1},
+				{ID: "long", Label: "Example Extended Reasoning Model", IconKind: "droid", TokenMultiplier: 0.544,
+					DefaultEffort: "medium", Efforts: []agent.EffortOption{{Level: "medium", Label: "Medium"}}},
+				{ID: "custom:example", Label: "Local Model", IconKind: "droid"},
+			}
+			app.Sync()
+			tester.Frame()
+			check := func(name string) {
+				t.Helper()
+				tester.Advance(300 * time.Millisecond)
+				if !tester.HasExactText("1×") || !tester.HasExactText("0.544×") || tester.HasExactText("0×") {
+					t.Fatalf("%s picker has incorrect multipliers", name)
+				}
+				one, _ := tester.Find("1×")
+				fraction, _ := tester.Find("0.544×")
+				if delta := (one.X + one.W) - (fraction.X + fraction.W); delta < -1 || delta > 1 {
+					t.Fatalf("%s multipliers are misaligned by %v", name, delta)
+				}
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "droid-"+name+"-"+locale+".png"), tester.Image())
+				}
+				if err := tester.Click("Sample Model"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tester.Click("Droid ▾"); err != nil {
+				t.Fatal(err)
+			}
+			check("chat")
+			if thread.ModelID != "sample" {
+				t.Fatalf("selected model = %q", thread.ModelID)
+			}
+			app.SettingsSearch = "Droid"
+			app.OpenSettings()
+			tester.Frame()
+			if err := tester.Click("Droid " + app.t("settings.agents.defaultModel")); err != nil {
+				t.Fatal(err)
+			}
+			check("settings")
+			if got := app.defaultModelIDFor(ProviderDroid); got != "sample" {
+				t.Fatalf("default model = %q", got)
+			}
+		})
+	}
+}
+
 func TestWorkspaceACPModelPicker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX shell launcher")

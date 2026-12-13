@@ -1806,9 +1806,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		})
 	}
 	if m.IsUser {
-		ui.Row().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-			ui.Spacer()
-			a.renderUserActions(pal, pane, tab, t, m)
+		ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.End)).Children(func() {
 			ui.Column().
 				Style(
 					style.MaxWidth(540),
@@ -1835,6 +1833,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 						}
 					}
 				})
+			a.renderUserActions(pal, pane, tab, t, m)
 		})
 		return
 	}
