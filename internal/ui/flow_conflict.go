@@ -16,7 +16,10 @@ import (
 )
 
 func (a *App) integrationBusy(f *config.Flow) bool {
-	path := a.flowCheckout(f, flowPlan).Path
+	return a.flowCheckoutBusy(a.flowCheckout(f, flowPlan).Path)
+}
+
+func (a *App) flowCheckoutBusy(path string) bool {
 	for _, th := range a.Threads {
 		if th.WorktreePath == path && (th.RunHandle != nil || th.pendingApproval() != nil || a.isRemovingWorktree(th)) {
 			return true
@@ -27,7 +30,7 @@ func (a *App) integrationBusy(f *config.Flow) bool {
 
 func (a *App) resolveConflict(f *config.Flow, owner int, preview *git.MergePreview, workers []git.Checkout) {
 	if f.State != "conflict" || f.Phase != "integrate" || f.Archived || a.flowBusy(f) || a.integrationBusy(f) ||
-		!slices.Contains(readyWorkers(f), owner) || !workerFinished(stepAt(f, owner)) || stepAt(f, owner).Skipped {
+		!slices.Contains(integrationWorkers(f), owner) || !workerFinished(stepAt(f, owner)) || stepAt(f, owner).Skipped {
 		return
 	}
 	if a.budgetReached(f) {
@@ -95,7 +98,7 @@ func (a *App) renderIntegrationConflict(p components.Palette, f *config.Flow, sc
 	root, target := repo.Path, a.flowCheckout(f, flowPlan)
 	var indexes []int
 	var workers []git.Checkout
-	for _, i := range readyWorkers(f) {
+	for _, i := range integrationWorkers(f) {
 		if !stepAt(f, i).Skipped {
 			indexes = append(indexes, i)
 			workers = append(workers, a.flowCheckout(f, i))

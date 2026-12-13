@@ -12,6 +12,8 @@ import (
 // Checkout identifies the exact directory and local branch approved by the user.
 type Checkout struct{ Path, Branch string }
 
+var errDirtyCheckout = errors.New("uncommitted changes")
+
 var ErrIntegrationConflict = errors.New("git merge conflict")
 
 func (c Checkout) Validate(ctx context.Context, root string) error {
@@ -59,7 +61,7 @@ func (c Checkout) CleanHead(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if strings.TrimSpace(status) != "" {
-		return "", fmt.Errorf("uncommitted changes: %s", c.Path)
+		return "", fmt.Errorf("%w: %s", errDirtyCheckout, c.Path)
 	}
 	rev := HeadSHA(ctx, c.Path)
 	if rev == "" {
@@ -106,14 +108,58 @@ func IntegrateWithMessages(ctx context.Context, target Checkout, workers []Check
 		if err != nil {
 			return err
 		}
-		if _, err = runGit(ctx, target.Path, "merge", "--no-edit", "--no-ff", "-m", "Merge "+w.Branch, rev); err != nil {
-			if _, check := runGit(ctx, target.Path, "rev-parse", "--verify", "MERGE_HEAD"); check == nil {
-				return fmt.Errorf("%w: %v", ErrIntegrationConflict, err)
-			}
+		if err := mergeWorker(ctx, target, w, rev); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func mergeWorker(ctx context.Context, target, w Checkout, rev string) error {
+	if _, err := runGit(ctx, target.Path, "merge", "--no-edit", "--no-ff", "-m", "Merge "+w.Branch, rev); err != nil {
+		if _, check := runGit(ctx, target.Path, "rev-parse", "--verify", "MERGE_HEAD"); check == nil {
+			return fmt.Errorf("%w: %v", ErrIntegrationConflict, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// IntegrateClean pins the worker commit without staging anything. Dirty workers
+// remain eligible for the normal batch commit once their siblings finish.
+func IntegrateClean(ctx context.Context, target, worker Checkout) (bool, error) {
+	if err := worker.Validate(ctx, target.Path); err != nil {
+		return false, err
+	}
+	if worker.Branch == target.Branch {
+		return false, fmt.Errorf("duplicate branch: %s", worker.Branch)
+	}
+	rev, err := worker.CleanHead(ctx)
+	if errors.Is(err, errDirtyCheckout) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = target.CleanHead(ctx); err != nil {
+		return false, err
+	}
+	if err = mergeWorker(ctx, target, worker, rev); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// IntegrationStat describes only the change introduced on the lead checkout.
+func IntegrationStat(ctx context.Context, target Checkout, before string) string {
+	if before == "" {
+		return ""
+	}
+	out, err := runGit(ctx, target.Path, "diff", "--stat=100,72,30", before, "HEAD", "--")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 func FastForward(ctx context.Context, base, source Checkout, reviewed string) error {

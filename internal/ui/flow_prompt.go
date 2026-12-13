@@ -135,6 +135,9 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		if stepAt(f, j).Skipped {
 			continue
 		}
+		if j >= firstTask && assignment >= firstTask && f.Tasks[j-firstTask].Integrated && f.Tasks[j-firstTask].DiffStat != "" {
+			reports = append(reports, depReport{title: stepTitle(a, f, j) + " · git diff --stat", text: f.Tasks[j-firstTask].DiffStat})
+		}
 		if step := stepAt(f, j); step.Done && step.Result != nil {
 			data, _ := json.Marshal(step.Result)
 			reports = append(reports, depReport{title: stepTitle(a, f, j), text: string(data)})

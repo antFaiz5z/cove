@@ -228,6 +228,16 @@ func (a *App) beginFlowLaunch(s *config.FlowStep) *int {
 }
 
 func (a *App) scheduleBatch(f *config.Flow) {
+	a.scheduleReady(f, nil)
+}
+
+func (a *App) scheduleReady(f *config.Flow, deferred []int) {
+	// Siblings can finish during a merge. The merge callback recomputes readiness
+	// before any new checkout can read the lead HEAD.
+	if f.State == "merging" || f.State == "conflict" {
+		a.flowTransition(f)
+		return
+	}
 	if f.State == "cancelled" || f.Archived || a.flow.closed {
 		return
 	}
@@ -247,6 +257,9 @@ func (a *App) scheduleBatch(f *config.Flow) {
 		return
 	}
 	f.State, f.Error = "build", ""
+	if a.integrateReady(f, wave, deferred) {
+		return
+	}
 	if pendingHelp(f) && f.Advice == "" && !f.Steps[flowPlan].Running {
 		a.startAssistance(f)
 		if f.State == "paused" {
@@ -315,6 +328,10 @@ func (a *App) scheduleBatch(f *config.Flow) {
 					th = a.flowThread(f, i, tree)
 					recordFlow(f, "build", stepTitle(a, f, i), string(th.Provider))
 					a.dispatchPromptToThread(nil, th, a.flowPrompt(f, i), nil, nil)
+					if needsCreate && f.State == "build" && f.Autonomy == config.AutonomyAutoIntegrate {
+						a.scheduleBatch(f)
+						return
+					}
 					a.flowTransition(f)
 					return
 				}
