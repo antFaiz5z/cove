@@ -79,7 +79,7 @@ func (a *App) renderFlowConsole(p components.Palette, f *config.Flow) {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(820), s.Gap(11)).Children(func() {
 					ui.Dynamic(func() {
 						a.sig.flowRev.Get()
-						ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderFlowDetail(p, f, panel) })
+						ui.DynamicOn(a.flowStatusKey, func(_ uint64) { a.renderFlowDetail(p, f, panel) })
 					})
 				})
 			})

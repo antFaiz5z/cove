@@ -3183,6 +3183,7 @@ func (a *App) simulateBackgroundHook() {
 	}
 	headline := "Run git push -u origin " + target.Branch
 	target.Status = StatusWaiting
+	target.touchActivity()
 	target.Messages = append(target.Messages, &Message{
 		ID:   a.nextID("msg-hook"),
 		Text: a.t("reply.hookPushPrompt"),

@@ -102,7 +102,7 @@ func (a *App) renderAgents(p components.Palette) {
 										a.renderSavedTeam(p, *team, editTeam)
 										return
 									}
-									ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderTeam(p, a.libraryTeam(), editing) })
+									ui.DynamicOn(a.flowStatusKey, func(_ uint64) { a.renderTeam(p, a.libraryTeam(), editing) })
 								})
 							})
 						}

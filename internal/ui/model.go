@@ -475,6 +475,7 @@ type Thread struct {
 	Status            ThreadStatus
 	Elapsed           string
 	StartedAt         time.Time
+	lastActivity      time.Time // Runtime-only: updated on turn start, approval/question prompts, and turn completion; not persisted.
 	Pinned            bool
 	IsDemo            bool
 	WorktreeCreating  bool // True while git worktree add is still running on disk
@@ -503,6 +504,24 @@ type Thread struct {
 	terminalRev       *ui.Signal[int]
 	background        *backgroundRun
 	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
+}
+
+func (t *Thread) touchActivity() {
+	if t != nil {
+		t.lastActivity = time.Now()
+	}
+}
+
+// activityTime returns the thread's runtime activity timestamp for inbox sorting,
+// falling back to StartedAt when no live event has updated lastActivity yet.
+func (t *Thread) activityTime() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	if !t.lastActivity.IsZero() {
+		return t.lastActivity
+	}
+	return t.StartedAt
 }
 
 func (t *Thread) workspaceMode() WorkspaceMode {

@@ -834,7 +834,9 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.AgentTermErr = ""
 
 	th.Status = StatusRunning
-	th.StartedAt = time.Now()
+	now := time.Now()
+	th.StartedAt = now
+	th.lastActivity = now
 	th.resumeOnQuota = false
 	th.pendingGoal = th.goalControlKey(prompt)
 	th.Elapsed = "0m 00s"
@@ -1034,6 +1036,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				msg.finishStream()
 				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": msg.lastError})
 				th.Status = StatusReady
+				th.touchActivity()
 				a.markThreadUnreadAuto(th, true, true)
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+msg.lastError)
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": msg.lastError})
@@ -1337,6 +1340,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventQuestions:
+		th.touchActivity()
 		if len(ev.Questions) > 0 {
 			card := newQuestionCardState(ev.Questions, true)
 			card.QuestionID = ev.QuestionID
@@ -1469,6 +1473,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventApproval:
 		th.Status = StatusWaiting
+		th.touchActivity()
 		var params []ApprovalParam
 		for _, p := range ev.ApprovalParams {
 			params = append(params, ApprovalParam{Key: p.Key, Value: p.Value})
@@ -1566,6 +1571,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if th.pendingApproval() != nil {
 			th.Status = StatusWaiting
 		}
+		th.touchActivity()
 		locale := a.currentLocaleTag()
 		var interruptedReason string
 		switch msg.outcome {
@@ -1793,6 +1799,7 @@ func (th *Thread) cancelTurn() {
 		th.runningMessage = nil
 	}
 	th.Status = StatusReady
+	th.touchActivity()
 }
 
 func (a *App) stopThreadRun(th *Thread, m *Message) {
@@ -1810,6 +1817,7 @@ func (a *App) stopThreadRun(th *Thread, m *Message) {
 		a.appendAgentStatus(m, a.t("reply.agentStopped"))
 	}
 	th.Status = StatusReady
+	th.touchActivity()
 	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t("reply.agentStopped"))
 	if m != nil {
 		a.flowTurnEnded(th, m)
@@ -2290,6 +2298,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 				headline = "Run " + headline
 			}
 			th.Status = StatusWaiting
+			th.touchActivity()
 			th.Messages = append(th.Messages, &Message{
 				ID:   a.nextID("msg-hook"),
 				Text: i18n.T(locale, "reply.hookPushPrompt"),
@@ -2323,6 +2332,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if th.Status == StatusRunning {
 				th.Status = StatusReady
 			}
+			th.touchActivity()
 			a.markThreadUnreadAuto(th, true, true)
 			a.refreshThreadDiffsAsync(th, nil, false)
 			if a.NotifyComplete {

@@ -301,7 +301,7 @@ func (a *App) renderInlineFlow(p components.Palette, pane *ChatPane, th *Thread,
 		ui.Column().Key(c.scope).Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 0), s.Gap(12)).Children(func() {
 			ui.Dynamic(func() {
 				a.sig.flowRev.Get()
-				ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderFlowCardBody(p, f, c) })
+				ui.DynamicOn(a.flowStatusKey, func(_ uint64) { a.renderFlowCardBody(p, f, c) })
 			})
 		})
 	})

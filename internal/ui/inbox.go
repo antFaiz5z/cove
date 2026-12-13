@@ -1,8 +1,11 @@
 package coveui
 
 import (
+	"cmp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"cove/internal/components"
 	"cove/internal/config"
@@ -75,23 +78,66 @@ func (a *App) inboxDotTone() string {
 
 type inboxItem struct {
 	key, title, subtitle, state string
+	updatedAt                   time.Time
 	flow                        *config.Flow
 	thread                      *Thread
 }
 
+func flowUpdatedAt(f *config.Flow) time.Time {
+	if f == nil || len(f.History) == 0 {
+		return time.Time{}
+	}
+	if at := f.History[len(f.History)-1].At; at > 0 {
+		return time.Unix(at, 0)
+	}
+	return time.Time{}
+}
+
+// inboxPriority orders blocking gates first (0), non-blocking actionable items
+// second (1), and passive unread threads last (2).
+func inboxPriority(state string) int {
+	switch state {
+	case "failed", "conflict", "authorize", "confirm", "input", "quota", "ciFail":
+		return 0
+	case "unread":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func compareInboxItems(a, b inboxItem) int {
+	if c := cmp.Compare(inboxPriority(a.state), inboxPriority(b.state)); c != 0 {
+		return c
+	}
+	// Keep missing timestamps after known timestamps within the same priority group
+	// so untimestamped/legacy items never float above active ones.
+	if a.updatedAt.IsZero() != b.updatedAt.IsZero() {
+		if a.updatedAt.IsZero() {
+			return 1
+		}
+		return -1
+	}
+	if c := b.updatedAt.Compare(a.updatedAt); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.key, b.key)
+}
+
 func (a *App) inboxItems() []inboxItem {
 	a.sig.sidebarRev.Get()
-	var actions, unread []inboxItem
+	var items []inboxItem
 	covered := a.flowStepThreads(false)
 	for _, f := range a.flow.runs {
 		state := a.flowStatus(f)
 		if !flowNeedsAction(state) {
 			continue
 		}
-		actions = append(actions, inboxItem{
+		items = append(items, inboxItem{
 			key: "flow-" + f.ID, title: f.Goal, state: state,
-			subtitle: joinNotificationParts(a.t("flow.center"), a.flowProjectName(f), f.Base),
-			flow:     f,
+			subtitle:  joinNotificationParts(a.t("flow.center"), a.flowProjectName(f), f.Base),
+			updatedAt: flowUpdatedAt(f),
+			flow:      f,
 		})
 	}
 	for _, th := range a.Threads {
@@ -112,15 +158,15 @@ func (a *App) inboxItems() []inboxItem {
 		if title == "" {
 			title = label
 		}
-		item := inboxItem{key: "chat-" + th.ID, title: title, state: state,
-			subtitle: joinNotificationParts(label, location), thread: th}
-		if state == "unread" {
-			unread = append(unread, item)
-		} else {
-			actions = append(actions, item)
-		}
+		items = append(items, inboxItem{
+			key: "chat-" + th.ID, title: title, state: state,
+			subtitle:  joinNotificationParts(label, location),
+			updatedAt: th.activityTime(),
+			thread:    th,
+		})
 	}
-	return append(actions, unread...)
+	slices.SortStableFunc(items, compareInboxItems)
+	return items
 }
 
 const (

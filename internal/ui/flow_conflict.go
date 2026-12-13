@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -139,12 +140,12 @@ func (a *App) renderIntegrationConflict(p components.Palette, f *config.Flow, sc
 				return
 			}
 			if res.err != nil {
-				ui.Text(truncateRunes(res.err.Error(), 400)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
+				a.renderFlowError(p, scope+"-inspect-err", res.err)
 			} else {
 				a.renderMergePreview(p, f, scope, m, indexes, res.files)
 			}
-			if f.Error != "" && !strings.HasPrefix(f.Error, git.ErrIntegrationConflict.Error()) {
-				ui.Text(truncateRunes(f.Error, 300)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
+			if f.Error != "" && !strings.HasPrefix(f.Error, git.ErrIntegrationConflict.Error()) && (res.err == nil || f.Error != res.err.Error()) {
+				a.renderFlowError(p, scope+"-flow-err", errors.New(f.Error))
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 				if target.Path != "" {

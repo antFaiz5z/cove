@@ -134,6 +134,45 @@ func (a *App) renderResultRow(p components.Palette, key, label, report string, p
 	})
 }
 
+func (a *App) touchFlowDiff(key flowDiffKey) {
+	order := a.flow.diffOrder
+	if i := slices.Index(order, key); i >= 0 {
+		order = slices.Delete(order, i, i+1)
+	}
+	a.flow.diffOrder = append(order, key)
+}
+
+func (a *App) flowDiffLookup(key flowDiffKey) ([]*DiffFile, bool) {
+	files, ok := a.flow.diffCache[key]
+	if ok {
+		a.touchFlowDiff(key)
+	}
+	return files, ok
+}
+
+func (a *App) flowDiffStore(key flowDiffKey, files []*DiffFile) {
+	if a.flow.diffCache == nil {
+		a.flow.diffCache = make(map[flowDiffKey][]*DiffFile)
+	}
+	a.flow.diffCache[key] = files
+	a.touchFlowDiff(key)
+	if len(a.flow.diffOrder) > flowDiffCacheLimit {
+		delete(a.flow.diffCache, a.flow.diffOrder[0])
+		a.flow.diffOrder = slices.Delete(a.flow.diffOrder, 0, 1)
+	}
+}
+
+func (a *App) dropFlowDiffs(f *config.Flow) {
+	// Other flows sharing these Git objects can reload them on a cache miss.
+	a.flow.diffOrder = slices.DeleteFunc(a.flow.diffOrder, func(key flowDiffKey) bool {
+		if key.reviewed == f.Reviewed || key.base == f.BaseSHA {
+			delete(a.flow.diffCache, key)
+			return true
+		}
+		return false
+	})
+}
+
 func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string) {
 	if f.BaseSHA == "" || f.Reviewed == "" {
 		components.CompactEmptyState(p, icons.fileCode, a.t("flow.noReview"), "")
@@ -152,7 +191,7 @@ func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string)
 		err   error
 	}
 	var initial *result
-	if cached, ok := a.flow.diffCache[cacheKey]; ok {
+	if cached, ok := a.flowDiffLookup(cacheKey); ok {
 		initial = &result{files: cached}
 	}
 	diff := ui.NewSignal[*result](initial)
@@ -171,11 +210,8 @@ func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string)
 			}
 			a.postOnUI(func() {
 				if ctx.Err() == nil && !a.flow.closed {
-					if err == nil {
-						if a.flow.diffCache == nil {
-							a.flow.diffCache = make(map[flowDiffKey][]*DiffFile)
-						}
-						a.flow.diffCache[cacheKey] = files
+					if err == nil && a.flowInRuns(f) {
+						a.flowDiffStore(cacheKey, files)
 					}
 					diff.Set(&result{files, err})
 				}

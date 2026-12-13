@@ -292,24 +292,63 @@ func (a *App) renderFlowPage(p components.Palette) {
 	})
 }
 
+const (
+	fnvOffset64 uint64 = 14695981039346656037
+	fnvPrime64  uint64 = 1099511628211
+)
+
+func fnvAddByte(h uint64, b byte) uint64 {
+	h ^= uint64(b)
+	return h * fnvPrime64
+}
+
+func fnvAddString(h uint64, s string) uint64 {
+	for i := range len(s) {
+		h ^= uint64(s[i])
+		h *= fnvPrime64
+	}
+	return h
+}
+
+func fnvAddUint64(h, v uint64) uint64 {
+	for range 8 {
+		h ^= v & 0xff
+		h *= fnvPrime64
+		v >>= 8
+	}
+	return h
+}
+
 // Avoid replacing scroll areas on every streaming token.
-func (a *App) flowStatusKey() string {
-	a.sig.sidebarRev.Get()
-	var key strings.Builder
+// Keep live signal reads (sidebarRev and running-step turnRev) rather than a
+// global counter because flowStatus depends on decentralized thread actionState
+// transitions that could otherwise miss a bump.
+func (a *App) flowStatusKey() uint64 {
+	if a.sig.sidebarRev != nil {
+		a.sig.sidebarRev.Get()
+	}
+	h := fnvOffset64
 	for _, f := range a.flow.runs {
+		h = fnvAddString(h, f.ID)
+		h = fnvAddByte(h, '/')
+		h = fnvAddString(h, a.flowStatus(f))
+		h = fnvAddByte(h, ';')
 		for i := range firstTask + len(f.Tasks) {
 			if step := stepAt(f, i); step.Running {
 				if th := a.threadByID(step.ThreadID); th != nil {
 					trackRev(&th.turnRev)
+					h = fnvAddByte(h, '@')
+					h = fnvAddUint64(h, uint64(i))
+					h = fnvAddUint64(h, uint64(th.turnRev.Peek()))
 				}
 			}
 		}
-		key.WriteString(f.ID + "/" + a.flowStatus(f) + ";")
 		if f == a.flow.selected && a.flowBusy(f) {
-			key.WriteByte('!')
+			h = fnvAddByte(h, '!')
 		}
+		h = fnvAddByte(h, 0)
 	}
-	return key.String()
+	return h
 }
 
 type flowOption struct{ id, label string }
@@ -467,7 +506,7 @@ func (a *App) renderBoard(p components.Palette) {
 			)
 		})
 	})
-	ui.DynamicOn(a.flowStatusKey, func(_ string) {
+	ui.DynamicOn(a.flowStatusKey, func(_ uint64) {
 		ui.Dynamic(func() {
 			a.sig.flowRev.Get()
 			q := strings.ToLower(strings.TrimSpace(w.search.Get()))

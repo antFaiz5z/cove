@@ -59,7 +59,7 @@ type FlowStep struct {
 type FlowTask struct {
 	ID         string    `json:"id"`
 	Title      string    `json:"title"`
-	DependsOn  []string  `json:"depends_on,omitempty"`
+	DependsOn  []string  `json:"depends_on,omitempty"` // Read-only view. Use slices.Clone before modifying in place.
 	Role       AgentRole `json:"role"`
 	Step       FlowStep  `json:"step"`
 	Integrated bool      `json:"integrated,omitempty"`
