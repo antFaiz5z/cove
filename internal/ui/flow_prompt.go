@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,6 +132,11 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		if stepAt(f, j).Skipped {
 			continue
 		}
+		if step := stepAt(f, j); step.Done && step.Result != nil {
+			data, _ := json.Marshal(step.Result)
+			reports = append(reports, depReport{title: stepTitle(a, f, j), text: string(data)})
+			continue
+		}
 		if th := a.threadByID(stepAt(f, j).ThreadID); th != nil {
 			for k := len(th.Messages) - 1; k >= 0; k-- {
 				if m := th.Messages[k]; !m.IsUser && !m.flowSplit && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
@@ -174,7 +180,9 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i == flowPlan {
 		parts = append(parts, a.coordinatorBrief(f))
 	}
-	if needsTaskReceipt(f.Phase) {
+	if f.Phase == "build" {
+		parts = append(parts, "Only when complete, call finish_task with summary, changed_files and verification_notes if available. Otherwise give a short report ending with this standalone line:\n"+taskReceipt)
+	} else if needsTaskReceipt(f.Phase) {
 		parts = append(parts, "If blocked or unfinished, explain why and omit the marker. Only when this step is complete, give a short report and end it with this exact standalone line:\n"+taskReceipt)
 	}
 	return strings.Join(parts, "\n\n")

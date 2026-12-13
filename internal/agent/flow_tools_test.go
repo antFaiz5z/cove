@@ -34,8 +34,11 @@ func TestFlowToolTransport(t *testing.T) {
 			t.Fatal("handshake")
 		}
 		list := call("tools/list", "{}")
-		for _, name := range []string{"report_progress", "request_help", "dispatch_tasks", "revise_plan", "submit_result"} {
+		for _, name := range []string{"report_progress", "request_help", "finish_task", "dispatch_tasks", "revise_plan", "submit_result"} {
 			allowed := flowToolAllowed(mode, name)
+			if name == "finish_task" && allowed != (mode == "worker") {
+				t.Fatal(mode, name)
+			}
 			if name == "submit_result" && allowed != (mode == "quality") {
 				t.Fatal(mode, name)
 			}
@@ -49,6 +52,9 @@ func TestFlowToolTransport(t *testing.T) {
 			if name == "submit_result" {
 				args = `{"verdict":"needs_revision","summary":"Missing fixture","task_ids":["fixture"]}`
 			}
+			if name == "finish_task" {
+				args = `{"summary":"Sample","changed_files":["a","a","b"],"verification_notes":"Checked"}`
+			}
 			reply := call("tools/call", `{"name":"`+name+`","arguments":`+args+`}`)
 			if !allowed {
 				if len(events) != 0 || !strings.Contains(reply, "error") {
@@ -58,6 +64,9 @@ func TestFlowToolTransport(t *testing.T) {
 			}
 			select {
 			case ev := <-events:
+				if name == "finish_task" {
+					args = strings.Replace(args, `"a","a"`, `"a"`, 1)
+				}
 				if ev.Kind != EventFlowTool || ev.ToolID != name || ev.Text != args {
 					t.Fatal(ev)
 				}
@@ -103,8 +112,10 @@ func TestFlowToolScope(t *testing.T) {
 		t.Fatal("ACP missing scoped server")
 	}
 	for _, raw := range []string{`{}`, `{"message":" "}`, `{"message":"Example","recipient":"other"}`} {
-		if validFlowArguments("worker", json.RawMessage(raw)) {
-			t.Fatal(raw)
+		for _, name := range []string{"report_progress", "request_help"} {
+			if _, ok := validFlowArguments(name, json.RawMessage(raw)); ok {
+				t.Fatal(name, raw)
+			}
 		}
 	}
 }
@@ -119,8 +130,27 @@ func TestFlowResultValidation(t *testing.T) {
 		`{"verdict":"blocked","verdict":"passed","summary":"ambiguous"}`,
 		`{"verdict":"needs_revision","summary":"update","task_ids":null}`,
 	} {
-		if validFlowArguments("quality", json.RawMessage(raw)) {
+		if _, ok := validFlowArguments("submit_result", json.RawMessage(raw)); ok {
 			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestFinishTaskArguments(t *testing.T) {
+	const valid = `{"summary":"Sample","changed_files":[],"verification_notes":"Checked"}`
+	if _, ok := validFlowArguments("finish_task", json.RawMessage(valid)); !ok {
+		t.Fatal("empty change list is valid")
+	}
+	for _, raw := range []string{
+		`{"message":"Sample"}`, strings.Replace(valid, `"Sample"`, `" "`, 1),
+		strings.Replace(valid, "Sample", strings.Repeat("测", 1201), 1),
+		strings.Replace(valid, "Checked", strings.Repeat("x", 1201), 1),
+		strings.Replace(valid, "[]", "null", 1), strings.Replace(valid, "[]", `[" "]`, 1),
+		strings.Replace(valid, "[]", `["a","b","c","d","e","f","g","h","i","j","k","l","m"]`, 1),
+		`{"extra":true,` + valid[1:], `{"summary":"duplicate",` + valid[1:],
+	} {
+		if _, ok := validFlowArguments("finish_task", json.RawMessage(raw)); ok {
+			t.Errorf("accepted %.80s", raw)
 		}
 	}
 }
