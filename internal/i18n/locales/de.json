@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "Koordinator entwerfen lassen",
+  "flow.drafting": "Entwurf wird erstellt…",
+  "flow.draftFailed": "Entwurf fehlgeschlagen. Manuell bearbeiten oder erneut versuchen.",
+  "flow.commitMessage": "Commit-Nachricht",
+  "flow.prDraft": "Pull Request",
+  "flow.prBody": "PR-Beschreibung",
   "flow.runOptions": "Ausführung",
   "flow.newTask": "Neue Aufgabe",
   "flow.updatedTask": "Geänderte Aufgabe",

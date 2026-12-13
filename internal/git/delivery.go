@@ -11,6 +11,34 @@ import (
 	"strings"
 )
 
+// DeliveryGuidance reads optional project conventions from the workflow base.
+// Worker edits and symlinks must not select files outside that Git tree.
+func DeliveryGuidance(ctx context.Context, root, base string, pr bool) string {
+	if base == "" {
+		return ""
+	}
+	var out strings.Builder
+	addFirst := func(paths ...string) {
+		for _, path := range paths {
+			text, err := readDiffBlob(ctx, root, base+":"+path)
+			if err != nil || strings.TrimSpace(text) == "" || text == "[binary file]" {
+				continue
+			}
+			if runes := []rune(text); len(runes) > 2400 {
+				text = string(runes[:2400]) + "…"
+			}
+			fmt.Fprintf(&out, "\n%s\n%s\n", path, text)
+			return
+		}
+	}
+	addFirst("AGENTS.md")
+	addFirst("CONTRIBUTING.md", ".github/CONTRIBUTING.md")
+	if pr {
+		addFirst(".github/PULL_REQUEST_TEMPLATE.md", ".github/pull_request_template.md", "PULL_REQUEST_TEMPLATE.md", "pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md", "docs/pull_request_template.md")
+	}
+	return out.String()
+}
+
 // Delivery is a snapshot of what the user authorized on the confirmation screen.
 type Delivery struct {
 	Root, Repo, Base, SHA, Previous, Title, Body string

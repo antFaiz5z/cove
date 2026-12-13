@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "Demander au coordinateur",
+  "flow.drafting": "Rédaction…",
+  "flow.draftFailed": "Échec de la rédaction. Modifiez le texte ou réessayez.",
+  "flow.commitMessage": "Message de commit",
+  "flow.prDraft": "Pull request",
+  "flow.prBody": "Description de la PR",
   "flow.runOptions": "Paramètres d’exécution",
   "flow.newTask": "Nouvelle tâche",
   "flow.updatedTask": "Tâche modifiée",

@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "让协调者起草",
+  "flow.drafting": "正在起草…",
+  "flow.draftFailed": "起草失败，可手动编辑或重试。",
+  "flow.commitMessage": "提交说明",
+  "flow.prDraft": "拉取请求",
+  "flow.prBody": "PR 正文",
   "flow.runOptions": "运行设置",
   "flow.newTask": "新增任务",
   "flow.updatedTask": "调整任务",

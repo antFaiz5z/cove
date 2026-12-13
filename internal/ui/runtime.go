@@ -1603,6 +1603,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			}
 		}
 		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
+			// A queued follow-up bypasses flowTurnEnded for the current reply.
+			a.finishDeliveryDraft(th, msg)
 			next := th.Queue[0]
 			th.Queue = th.Queue[1:]
 			a.dispatchQueuedMessage(nil, th, next)

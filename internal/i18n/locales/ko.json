@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "조정자에게 초안 요청",
+  "flow.drafting": "초안 작성 중…",
+  "flow.draftFailed": "초안 작성에 실패했습니다. 직접 편집하거나 다시 시도하세요.",
+  "flow.commitMessage": "커밋 메시지",
+  "flow.prDraft": "풀 리퀘스트",
+  "flow.prBody": "PR 본문",
   "flow.runOptions": "실행 설정",
   "flow.newTask": "새 작업",
   "flow.updatedTask": "작업 변경",

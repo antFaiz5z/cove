@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "讓協調者起草",
+  "flow.drafting": "正在起草…",
+  "flow.draftFailed": "起草失敗，可手動編輯或重試。",
+  "flow.commitMessage": "提交說明",
+  "flow.prDraft": "拉取請求",
+  "flow.prBody": "PR 內文",
   "flow.runOptions": "執行設定",
   "flow.newTask": "新增任務",
   "flow.updatedTask": "調整任務",

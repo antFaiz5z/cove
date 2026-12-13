@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "Draft with coordinator",
+  "flow.drafting": "Drafting…",
+  "flow.draftFailed": "Could not draft. Edit manually or try again.",
+  "flow.commitMessage": "Commit message",
+  "flow.prDraft": "Pull request",
+  "flow.prBody": "PR description",
   "flow.runOptions": "Run settings",
   "flow.newTask": "New task",
   "flow.updatedTask": "Updated task",

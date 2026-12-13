@@ -113,9 +113,14 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 	}
 	// Keep the decision above tall graphs so it is reachable on small windows.
 	hasAdvice := state == "paused" && f.Advice != ""
-	if hasAdvice {
+	topGate := hasAdvice || state == "integrate" || state == "checkpoint" || state == "merge"
+	if topGate {
 		components.Card(p).Key(scope+"-decision").Style(s.Padding(12, 16), s.Gap(8)).Children(func() {
-			a.renderFlowAdvice(p, f, scope)
+			if hasAdvice {
+				a.renderFlowAdvice(p, f, scope)
+				return
+			}
+			ui.Dynamic(func() { a.renderFlowGate(p, f, c, state) })
 		})
 	}
 	components.Card(p).Key(scope + "-task-card").Children(func() {
@@ -169,7 +174,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 				ui.ScrollView().Key(scope+"-results-scroll").Style(s.Width(s.Fill), s.MaxHeight(320), s.Padding(16), s.Gap(12)).Children(func() { a.renderFlowResults(p, f, c, state) })
 			}
 		})
-		if hasAdvice {
+		if topGate {
 			return
 		}
 		components.Divider(p)

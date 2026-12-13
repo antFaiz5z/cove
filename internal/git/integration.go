@@ -71,6 +71,12 @@ func (c Checkout) CleanHead(ctx context.Context) (string, error) {
 // Integrate runs only after the user opts into committing the worker trees.
 // Leave conflicts intact in the isolated integration checkout for resolution.
 func Integrate(ctx context.Context, target Checkout, workers []Checkout) error {
+	return IntegrateWithMessages(ctx, target, workers, nil)
+}
+
+// IntegrateWithMessages keeps destinations fixed by the scheduler. A draft can
+// only supply prose for the checkout already selected for this batch.
+func IntegrateWithMessages(ctx context.Context, target Checkout, workers []Checkout, messages map[Checkout]string) error {
 	if err := target.Validate(ctx, target.Path); err != nil {
 		return err
 	}
@@ -89,7 +95,11 @@ func Integrate(ctx context.Context, target Checkout, workers []Checkout) error {
 		}
 	}
 	for _, w := range workers {
-		if _, err := Commit(ctx, w.Path, w.Branch, "feat: integrate "+w.Branch, false); err != nil {
+		message := strings.TrimSpace(messages[w])
+		if message == "" {
+			message = "feat: integrate " + w.Branch
+		}
+		if _, err := Commit(ctx, w.Path, w.Branch, message, false); err != nil {
 			return err
 		}
 		rev, err := w.CleanHead(ctx)

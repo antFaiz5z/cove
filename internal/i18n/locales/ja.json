@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "コーディネーターが下書き",
+  "flow.drafting": "下書き中…",
+  "flow.draftFailed": "下書きに失敗しました。手動で編集するか、もう一度お試しください。",
+  "flow.commitMessage": "コミットメッセージ",
+  "flow.prDraft": "プルリクエスト",
+  "flow.prBody": "PR 本文",
   "flow.runOptions": "実行設定",
   "flow.newTask": "新規タスク",
   "flow.updatedTask": "タスクの変更",

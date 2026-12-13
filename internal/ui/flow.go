@@ -37,6 +37,7 @@ type flowWorkspace struct {
 	plan            []planRow
 	launches        map[*config.FlowStep]*int
 	prTitles        map[string]*ui.Signal[string]
+	deliveryDrafts  map[*config.Flow]*deliveryDraft
 	diffCache       map[flowDiffKey][]*DiffFile
 	diffSelected    map[string]*ui.Signal[string]
 	check           *ui.Signal[string]
@@ -378,6 +379,9 @@ func flowRunning(f *config.Flow) bool {
 }
 
 func (a *App) flowBusy(f *config.Flow) bool {
+	if d := a.flow.deliveryDrafts[f]; d != nil && d.loading {
+		return true
+	}
 	for i := range firstTask + len(f.Tasks) {
 		s := stepAt(f, i)
 		if th := a.threadByID(s.ThreadID); th != nil && (th.RunHandle != nil || th.pendingApproval() != nil || a.isRemovingWorktree(th)) {
@@ -837,6 +841,9 @@ func (a *App) flowThread(f *config.Flow, i int, tree git.Checkout) *Thread {
 }
 
 func (a *App) flowTurnEnded(th *Thread, m *Message) {
+	if a.finishDeliveryDraft(th, m) {
+		return
+	}
 	for _, f := range a.flow.runs {
 		for i := range firstTask + len(f.Tasks) {
 			step := stepAt(f, i)
@@ -968,6 +975,7 @@ func (a *App) deleteFlow(f *config.Flow) {
 	}
 	delete(a.flow.autoFix, f)
 	delete(a.flow.prTitles, f.ID)
+	delete(a.flow.deliveryDrafts, f)
 	a.flow.runs = slices.DeleteFunc(a.flow.runs, func(x *config.Flow) bool { return x == f })
 	if a.flow.selected == f {
 		a.flow.selected = nil
@@ -1071,6 +1079,17 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 		}
 		f.Phase = "integrate"
 	}
+	messages := map[git.Checkout]string{}
+	if d := a.flow.deliveryDrafts[f]; d != nil && (d.matches(f) || resolution != nil && d.state == "integrate") {
+		for _, entry := range d.commits {
+			message := strings.TrimSpace(entry.text.Peek())
+			if message == "" {
+				a.toast(a.t("flow.commitMessage"))
+				return
+			}
+			messages[entry.tree] = message
+		}
+	}
 	f.State = "merging"
 	f.Error = ""
 	a.flowTransition(f)
@@ -1092,13 +1111,17 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 		resolutionFailed := resolution != nil && err != nil
 		if err == nil {
 			if workers == nil {
-				_, err = git.Commit(ctx, target.Path, target.Branch, "fix: address review feedback", false)
+				message := messages[target]
+				if message == "" {
+					message = repairSubject
+				}
+				_, err = git.Commit(ctx, target.Path, target.Branch, message, false)
 			} else {
 				remaining := workers
 				if resolution != nil {
 					remaining = workers[resolution.Worker+1:]
 				}
-				err = git.Integrate(ctx, target, remaining)
+				err = git.IntegrateWithMessages(ctx, target, remaining, messages)
 			}
 		}
 		a.runOnUI(func() {
@@ -1117,6 +1140,7 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				a.flowFailure(f, err)
 				return
 			}
+			delete(a.flow.deliveryDrafts, f)
 			if len(workers) > 0 && f.Steps[flowFix].ThreadID != "" {
 				rememberFlowThread(f, f.Steps[flowFix].ThreadID)
 				f.Steps[flowFix] = config.FlowStep{}

@@ -146,8 +146,13 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 	if f.Error != "" && state != "revise" {
 		ui.Text(truncateRunes(f.Error, 600)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
 	}
-	if !panel.inline {
-		a.renderFlowDelivery(p, f, state)
+	if state == "integrate" || state == "checkpoint" {
+		a.renderCommitDraft(p, f, scope)
+	} else {
+		a.renderFlowDelivery(p, f, state, scope)
+	}
+	if d := a.flow.deliveryDrafts[f]; d.matches(f) && (d.loading || d.reply != nil) {
+		return
 	}
 	if f.CheckCommand != "" && state != "revise" {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -303,7 +308,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			if state == "integrate" && len(f.Tasks) > 0 {
 				label = a.t("flow.continue")
 			}
-			a.flowConfirmPrimary(p, "integrate-"+f.ID, label, func() { a.integrateFlow(f) })
+			a.flowConfirmPrimary(p, scope+"-integrate-"+f.ID, label, func() { a.integrateFlow(f) })
 		case "delivering":
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Spinner().Label(a.t("flow.delivering")).Style(s.Width(13), s.Height(13), s.TextColor(p.Link))

@@ -1,4 +1,10 @@
 {
+  "flow.draftWithLead": "Pedir borrador al coordinador",
+  "flow.drafting": "Redactando…",
+  "flow.draftFailed": "No se pudo crear el borrador. Edita el texto o vuelve a intentarlo.",
+  "flow.commitMessage": "Mensaje de commit",
+  "flow.prDraft": "Solicitud de cambios",
+  "flow.prBody": "Descripción del PR",
   "flow.runOptions": "Ajustes de ejecución",
   "flow.newTask": "Nueva tarea",
   "flow.updatedTask": "Tarea modificada",
