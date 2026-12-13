@@ -14,6 +14,7 @@ import (
 )
 
 type flowConsole struct {
+	zoom                             *ui.Signal[float32]
 	editing                          *ui.Signal[bool]
 	view, member, tab                *ui.Signal[int]
 	open, activity, autoFix, request *ui.Signal[bool]
@@ -28,6 +29,7 @@ type flowConsole struct {
 
 func newFlowConsole(f *config.Flow, i int) *flowConsole {
 	c := &flowConsole{
+		zoom: ui.NewSignal(float32(1)),
 		view: ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
 		activity: ui.NewSignal(false), autoFix: ui.NewSignal(false), request: ui.NewSignal(false),
 		feedback: ui.NewSignal(f.Feedback), scope: "detail-" + f.ID, drafts: make(map[int]*ui.Signal[string]),

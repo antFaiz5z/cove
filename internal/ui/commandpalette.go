@@ -71,7 +71,11 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 
 	// 1. Sessions & Worktrees
 	grpSessions := a.t("cmdPalette.groupSessions")
+	owned := a.flowStepThreads(true)
 	for _, th := range a.Threads {
+		if q == "" && owned[th.ID] {
+			continue
+		}
 		thread := th
 		repo := a.repoByID(thread.RepoID)
 		repoName := ""

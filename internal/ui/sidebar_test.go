@@ -112,6 +112,57 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 	}
 }
 
+func TestFlowWorktreeVisibility(t *testing.T) {
+	for theme, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a := NewApp()
+			a.DisableLiveTerminal()
+			defer a.Close()
+			a.ThemeMode, a.LocaleOverride = theme+1, locale
+			repo := Repo{ID: "sample", Name: "Example", Path: t.TempDir()}
+			a.Repos = []Repo{repo}
+			lead, job, manual := t.TempDir(), t.TempDir(), t.TempDir()
+			a.Threads = []*Thread{
+				{ID: "plan", RepoID: repo.ID, Title: "Internal plan", WorktreePath: lead, Branch: "task/flow-1-plan"},
+				{ID: "job", RepoID: repo.ID, Title: "Internal worker", WorktreePath: job, Branch: "task/flow-1-job-1"},
+				{ID: "old", RepoID: repo.ID, Title: "Previous worker", WorktreePath: job, Branch: "task/flow-1-job-1"},
+				{ID: "source", RepoID: repo.ID, Title: "User session", WorktreePath: manual, Branch: "task/flow-2-plan"},
+			}
+			f := config.Flow{ID: "flow-1", RepoID: repo.ID, Source: "source", State: "done", Archived: true, PastThreads: []string{"old"}}
+			f.Steps[flowPlan].ThreadID = "plan"
+			f.Tasks = []config.FlowTask{{ID: "build", Step: config.FlowStep{ThreadID: "job"}}}
+			a.restoreFlows(config.Preferences{Flows: []config.Flow{f}})
+			a.Panes = []*ChatPane{{ID: "pane", Tabs: []*ChatTab{{ID: "tab"}}}}
+			tt := ui.NewTester(a.View, 1320, 840)
+			if !tt.HasText("User session") || tt.HasText("flow-1-plan") || tt.HasText("flow-1-job-1") {
+				t.Errorf("unexpected project rows: %v", tt.Texts())
+			}
+			if opts := a.existingWorktreesForRepo(repo.ID); len(opts) != 1 || opts[0].WorktreePath != manual {
+				t.Errorf("unexpected existing worktrees: %+v", opts)
+			}
+			for _, item := range a.buildCommandPaletteItems() {
+				if item.id == "session-plan" || item.id == "session-job" || item.id == "session-old" {
+					t.Errorf("unexpected default command palette entry %s", item.id)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "flow-sidebar-"+locale+".png"), tt.Image())
+			}
+			a.togglePinThread("old")
+			tt.Frame()
+			if !tt.HasText("Previous worker") || tt.HasText("Internal worker") {
+				t.Fatal("pinning a previous attempt should reveal only that session")
+			}
+			a.SearchQuery = "Internal worker"
+			a.Sync()
+			tt.Frame()
+			if err := tt.Click("Internal worker"); err != nil || a.activeTab().ThreadID != "job" {
+				t.Fatalf("could not open the worker from search: %v", err)
+			}
+		})
+	}
+}
+
 func TestSidebarRestoresCollapseStateAcrossRestarts(t *testing.T) {
 	for _, tc := range []struct {
 		locale string

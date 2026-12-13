@@ -34,18 +34,6 @@ func (th *Thread) inboxState() string {
 	return ""
 }
 
-func (a *App) flowStepThreads() map[string]bool {
-	owned := make(map[string]bool)
-	for _, f := range a.flow.runs {
-		for i := range firstTask + len(f.Tasks) {
-			if tid := stepAt(f, i).ThreadID; tid != "" {
-				owned[tid] = true
-			}
-		}
-	}
-	return owned
-}
-
 func (a *App) hasInboxItems() bool {
 	return a.inboxDotTone() != ""
 }
@@ -54,7 +42,7 @@ func (a *App) hasInboxItems() bool {
 // chats so the left-rail indicator communicates urgency at a glance.
 func (a *App) inboxDotTone() string {
 	a.sig.sidebarRev.Get()
-	covered := a.flowStepThreads()
+	covered := a.flowStepThreads(false)
 	tone := ""
 	elevate := func(next string) {
 		if next == "danger" || (next == "warning" && tone != "danger") || (next == "unread" && tone == "") {
@@ -94,7 +82,7 @@ type inboxItem struct {
 func (a *App) inboxItems() []inboxItem {
 	a.sig.sidebarRev.Get()
 	var actions, unread []inboxItem
-	covered := a.flowStepThreads()
+	covered := a.flowStepThreads(false)
 	for _, f := range a.flow.runs {
 		state := a.flowStatus(f)
 		if !flowNeedsAction(state) {

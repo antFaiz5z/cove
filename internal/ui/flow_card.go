@@ -82,6 +82,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 			flowLabel(p, a.t("flow.cardTitle"))
 			ui.Text(nodeProgress(f)).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 			ui.Box().Style(s.Grow(1))
+			ui.Show(func() bool { return c.view.Get() == 0 }, func() { a.renderGraphZoom(p, c) })
 			components.SegmentedOptions(p, c.view, false, nil,
 				components.SegmentedOption{Key: scope + "-mode-graph", Label: a.t("flow.graph"), Icon: graphIcon, IconOnly: true},
 				components.SegmentedOption{Key: scope + "-mode-tasksView", Label: a.t("flow.tasksView"), Icon: icons.listChecks, IconOnly: true},

@@ -209,6 +209,33 @@ func (edge flowWire) drawPulse(pen *ui.Painter, r ui.Rect, w, gap float32, ink s
 	pen.Fill(ui.Rect{X: x - radius, Y: y - radius, W: 2 * radius, H: 2 * radius}, ink, radius)
 }
 
+const (
+	minGraphZoom = 0.5
+	maxGraphZoom = 2
+)
+
+func (c *flowConsole) setGraphZoom(zoom float32) {
+	c.zoom.Set(max(minGraphZoom, min(maxGraphZoom, zoom)))
+}
+
+func (a *App) renderGraphZoom(p components.Palette, c *flowConsole) {
+	ui.Row().Key(c.scope+"-zoom").Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		out, reset, in := a.t("flow.zoomOut"), a.t("flow.zoomReset"), a.t("flow.zoomIn")
+		components.IconButton(p, out, icons.minus, false).Key(c.scope + "-zoom-out").Tooltip(out).
+			Disabled(func() bool { return c.zoom.Get() <= minGraphZoom }).
+			OnClick(func() { c.setGraphZoom(c.zoom.Peek() - .1) })
+		pct := components.GhostButton(p, "", nil, p.TextSecondary, false).Key(c.scope+"-zoom-reset").Label(reset).Tooltip(reset).
+			Style(s.Width(48), s.Padding(5, 0), s.Justify(s.Center)).
+			OnClick(func() { c.setGraphZoom(1) })
+		pct.Children(func() {
+			ui.Text(func() string { return fmt.Sprintf("%.0f%%", c.zoom.Get()*100) }).Style(s.FontSize(12), s.FontFeatures(components.TabularNums))
+		})
+		components.IconButton(p, in, icons.plus, false).Key(c.scope + "-zoom-in").Tooltip(in).
+			Disabled(func() bool { return c.zoom.Get() >= maxGraphZoom }).
+			OnClick(func() { c.setGraphZoom(c.zoom.Peek() + .1) })
+	})
+}
+
 func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowConsole) {
 	levels := flowLevels(f)
 	rows := 1
@@ -220,78 +247,107 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 	if panel.inline {
 		maxH = 280
 	}
-	frameH := height
-	overflow := s.ScrollX
-	if frameH > maxH {
-		frameH = maxH
-		overflow = s.ScrollBoth
+	minimum := float32(160)
+	if len(levels) == 3 {
+		minimum = 148
 	}
-	frame := ui.Row().Key(panel.scope+"-graph-scroll").Style(s.Width(s.Fill), s.Height(frameH), s.Overflow(overflow), s.Background(p.Background))
+	minWidth := float32(len(levels))*minimum + float32(len(levels)-1)*28 + 32
+	scroll := ui.NewScrollState()
+	scaledHeight := func() float32 { return height * panel.zoom.Get() }
+	frame := ui.Row().Key(panel.scope+"-graph-scroll").TrackScroll(scroll).Style(
+		s.Width(s.Fill), s.Height(scaledHeight), s.MaxHeight(maxH), s.Overflow(s.ScrollBoth), s.Background(p.Background),
+	)
 	size := frame.Size()
+	width := func() float32 { return max(size.Get().Width, minWidth) }
+	scaledWidth := func() float32 { return width() * panel.zoom.Get() }
+	inset := func() float32 { return max(0, (size.Get().Width-scaledWidth())/2) }
+	zoomAt := func(x, y, factor float32) {
+		// Keep the graph point under the pointer stationary, accounting for
+		// the centered canvas when zooming from smaller than the viewport.
+		left, top := scroll.X()+x-inset(), scroll.Y()+y
+		old := panel.zoom.Peek()
+		panel.setGraphZoom(old * factor)
+		ratio := panel.zoom.Peek() / old
+		scroll.ScrollTo(left*ratio-x+inset(), top*ratio-y)
+	}
+	frame.OnPinch(func(ev ui.Pinch) {
+		zoomAt(ev.X, ev.Y, ev.Scale)
+	}).OnScroll(func(ev ui.ScrollEvent) bool {
+		if ev.Mods&(ui.Cmd|ui.Ctrl) == 0 || ev.DY == 0 {
+			return false
+		}
+		if !ev.Momentum {
+			zoomAt(ev.X, ev.Y, wheelZoomFactor(ev.DY, .004))
+		}
+		return true
+	})
 	frame.Children(func() {
-		ui.Dynamic(func() {
-			minimum := float32(160)
-			if len(levels) == 3 {
-				minimum = 148
-			}
-			width := max(size.Get().Width, float32(len(levels))*minimum+float32(len(levels)-1)*28+32)
-			gap := min(float32(58), width*.065)
-			w := (width - 32 - gap*float32(len(levels)-1)) / float32(len(levels))
-			var points []flowPoint
-			for n, level := range levels {
-				for row, i := range level {
-					y := height/2 + (float32(row)-float32(len(level)-1)/2)*(nodeHeight+26) - nodeHeight/2
-					points = append(points, flowPoint{i, 16 + float32(n)*(w+gap), y})
-				}
-			}
-			edges := flowWires(f, points)
-			box := ui.Row().Style(s.Width(width), s.Padding(0, 16), s.Gap(gap), s.Height(height), s.NoShrink(true))
-			box.Draw(func(pen *ui.Painter, r ui.Rect) {
-				for y := r.Y + 8; y < r.Y+r.H; y += 16 {
-					for x := r.X + 8; x < r.X+r.W; x += 16 {
-						pen.Fill(ui.Rect{X: x, Y: y, W: 1.6, H: 1.6}, p.BorderStrong.Alpha(.55), .8)
-					}
-				}
-				skipIdx := 0
-				for _, edge := range edges {
-					offset := float32(0)
-					if edge.to.x-(edge.from.x+w) > gap+2 {
-						offset = float32(skipIdx%3) * 5
-						skipIdx++
-					}
-					pen.StrokePath(edge.pathOffset(r, w, gap, offset), 1.5, p.TextMuted.Alpha(.55))
-				}
-			}).Children(func() {
-				// Paint moving pulse wires behind node cards so strokes never clip over card borders.
-				active, reverse := a.flowPulses(f, points, edges)
-				if len(active) != 0 {
-					ink := p.Link
-					if reverse && f.State != "fix" {
-						ink = p.Warning
-					}
-					// Subscribe here so switching motion back on wakes a resting graph.
-					reduced := ui.Current().Preferences().ReduceMotion
-					// Repaint only the moving marks. The grid and interactive nodes stay retained.
-					ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(width), s.Height(height)).Draw(func(pen *ui.Painter, r ui.Rect) {
-						phase := float32(0)
-						if !reduced {
-							phase = float32(pen.Now().UnixMilli()%2000) / 2000
-							pen.AnimationFrameRate(30)
-						}
-						for _, edge := range active {
-							edge.drawPulse(pen, r, w, gap, ink, phase, reverse)
-						}
-					})
-				}
-				for n, level := range levels {
-					ui.Column().Key(fmt.Sprintf("%s-level-%d", panel.scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(26)).Children(func() {
-						for _, index := range level {
-							a.renderGraphNode(p, f, panel, index, w)
-						}
-					})
-				}
+		// Scale changes paint and hit testing only. Give the scroller the
+		// scaled bounds while keeping nodes and wires in one coordinate space.
+		ui.Box().Style(s.Width(scaledWidth), s.Height(scaledHeight), s.NoShrink(true), s.Overflow(s.Clip), s.X(inset)).Children(func() {
+			ui.Dynamic(func() {
+				a.renderFlowCanvas(p, f, panel, levels, width(), height)
 			})
 		})
+	})
+}
+
+func (a *App) renderFlowCanvas(p components.Palette, f *config.Flow, panel *flowConsole, levels [][]int, width, height float32) {
+	gap := min(float32(58), width*.065)
+	w := (width - 32 - gap*float32(len(levels)-1)) / float32(len(levels))
+	var points []flowPoint
+	for n, level := range levels {
+		for row, i := range level {
+			y := height/2 + (float32(row)-float32(len(level)-1)/2)*(nodeHeight+26) - nodeHeight/2
+			points = append(points, flowPoint{i, 16 + float32(n)*(w+gap), y})
+		}
+	}
+	edges := flowWires(f, points)
+	box := ui.Row().Style(s.Width(width), s.Padding(0, 16), s.Gap(gap), s.Height(height), s.NoShrink(true), s.Origin(0, 0), s.Scale(panel.zoom))
+	box.Draw(func(pen *ui.Painter, r ui.Rect) {
+		for y := r.Y + 8; y < r.Y+r.H; y += 16 {
+			for x := r.X + 8; x < r.X+r.W; x += 16 {
+				pen.Fill(ui.Rect{X: x, Y: y, W: 1.6, H: 1.6}, p.BorderStrong.Alpha(.55), .8)
+			}
+		}
+		skipIdx := 0
+		for _, edge := range edges {
+			offset := float32(0)
+			if edge.to.x-(edge.from.x+w) > gap+2 {
+				offset = float32(skipIdx%3) * 5
+				skipIdx++
+			}
+			pen.StrokePath(edge.pathOffset(r, w, gap, offset), 1.5, p.TextMuted.Alpha(.55))
+		}
+	}).Children(func() {
+		// Paint moving pulse wires behind node cards so strokes never clip over card borders.
+		active, reverse := a.flowPulses(f, points, edges)
+		if len(active) != 0 {
+			ink := p.Link
+			if reverse && f.State != "fix" {
+				ink = p.Warning
+			}
+			// Subscribe here so switching motion back on wakes a resting graph.
+			reduced := ui.Current().Preferences().ReduceMotion
+			// Repaint only the moving marks. The grid and interactive nodes stay retained.
+			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(width), s.Height(height)).Draw(func(pen *ui.Painter, r ui.Rect) {
+				phase := float32(0)
+				if !reduced {
+					phase = float32(pen.Now().UnixMilli()%2000) / 2000
+					pen.AnimationFrameRate(30)
+				}
+				for _, edge := range active {
+					edge.drawPulse(pen, r, w, gap, ink, phase, reverse)
+				}
+			})
+		}
+		for n, level := range levels {
+			ui.Column().Key(fmt.Sprintf("%s-level-%d", panel.scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(26)).Children(func() {
+				for _, index := range level {
+					a.renderGraphNode(p, f, panel, index, w)
+				}
+			})
+		}
 	})
 }
 

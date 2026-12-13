@@ -49,6 +49,9 @@ Instead of juggling terminal tabs or risking branch conflicts when delegating ta
 
 Use the workflow board to track parallel work. Open the inbox to review approvals, follow-ups, acceptance requests and unread chats.
 
+- **Workflow worktrees** — Cove uses workflow records to hide internal sessions from the project list, existing worktree picker and default command palette. Files and branches stay on disk. Open member chats from run details or search in the sidebar or command palette.
+- **Graph zoom** — Click `−` or `+` above the graph, pinch on a trackpad, or hold `Cmd` / `Ctrl` while scrolling. Click the percentage to reset to 100%.
+
 1. Add a local Git repository with at least one commit and enable an installed, authenticated CLI in **Agents → My agents**. The gauge at the bottom of the rail shows usage for tracked providers.
 2. Open **Orchestration → New workflow**. Pick a local base branch and describe the goal and acceptance criteria. You can also start from the latest user message in a Git session. Assign the four positions to enabled agents or saved roles with their own model and instructions. Create roles in **Agents → Roles**. In **Agents → Team**, choose a workflow to review assignments, reassign eligible tasks or open member chats.
    - **Orchestration → Templates** offers parallel or backend-first development. You can also reuse a completed workflow. Check the copied assignments, dependencies and local command before starting fresh sessions.

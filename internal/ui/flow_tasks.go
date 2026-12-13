@@ -22,6 +22,30 @@ func stepAt(f *config.Flow, i int) *config.FlowStep {
 	return &f.Tasks[i-firstTask].Step
 }
 
+// A handoff can leave several sessions in one checkout. Hide all of them in
+// workspace lists, but only current steps cover pending actions in the inbox.
+// The source chat belongs to the user, even if its branch resembles a flow.
+func (a *App) flowStepThreads(includeHistory bool) map[string]bool {
+	owned := make(map[string]bool)
+	for _, f := range a.flow.runs {
+		for i := range firstTask + len(f.Tasks) {
+			step := stepAt(f, i)
+			if step.ThreadID != "" {
+				owned[step.ThreadID] = true
+			}
+			if includeHistory && step.Previous != "" {
+				owned[step.Previous] = true
+			}
+		}
+		if includeHistory {
+			for _, id := range f.PastThreads {
+				owned[id] = true
+			}
+		}
+	}
+	return owned
+}
+
 func workerID(f *config.Flow, i int) string {
 	if i < firstTask {
 		return flowSteps[i]

@@ -2736,8 +2736,9 @@ func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 	}
 	seen := map[string]bool{}
 	var out []existingWorktreeOption
+	owned := a.flowStepThreads(true)
 	for _, th := range a.Threads {
-		if th.RepoID != repoID || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
+		if th.RepoID != repoID || owned[th.ID] || !th.isWorktree() || strings.TrimSpace(th.WorktreePath) == "" {
 			continue
 		}
 		key := normalizeWorktreeKey(repoID, th.WorktreePath, th.Branch)

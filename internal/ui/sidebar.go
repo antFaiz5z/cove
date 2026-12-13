@@ -279,6 +279,7 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 	}
 
 	var pinned, quick, projectThreads []*Thread
+	owned := a.flowStepThreads(true)
 	projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
 	byRepo := make(map[string]*sidebarProject, len(a.Repos))
 	for _, repo := range a.Repos {
@@ -289,6 +290,9 @@ func (a *App) sidebarRows(pal components.Palette) []sidebarRow {
 			continue
 		}
 		project := byRepo[th.RepoID]
+		if q == "" && owned[th.ID] {
+			project = nil
+		}
 		// Bulk disclosure includes worktrees hidden by the status filter.
 		if project != nil && !projectsCollapsed && q == "" {
 			project.hasSessions = true

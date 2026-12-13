@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,95 @@ import (
 	"cove/internal/config"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestFlowGraphZoom(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			a, tt := newHeadlessApp(locale == "zh-Hans", locale)
+			defer a.Close()
+			role := config.AgentRole{Provider: "codex"}
+			f := a.newFlow(a.Repos[0], "Sample workflow", [4]config.AgentRole{role, role, role, role})
+			f.State = "paused"
+			f.Tasks = []config.FlowTask{{ID: "ui", Title: "Build form", Role: role}, {ID: "api", Title: "Build endpoint", Role: role}}
+			f.Tasks[0].Step.ThreadID = "sample-worker"
+			a.Threads = append(a.Threads, &Thread{ID: "sample-worker", Provider: ProviderCodex, Branch: "task/sample-form"})
+			a.showFlow(f)
+			tt.Frame()
+			node := func() ui.Rect {
+				t.Helper()
+				var r ui.Rect
+				frameUntil(t, tt, "measured task node", func() bool {
+					r, _ = tt.Find("ui · Build form")
+					return r.W > 0 && r.H > 0
+				})
+				return r
+			}
+			click := func(key string) {
+				t.Helper()
+				if err := tt.Click(a.t(key)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shot := func(name string) {
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "graph-"+locale+"-"+name+".png"), tt.Image())
+				}
+			}
+			base := node()
+			click("flow.zoomIn")
+			if r := node(); r.W <= base.W || r.H <= base.H {
+				t.Fatalf("zoom in did not enlarge node: %v -> %v", base, r)
+			}
+			shot("large")
+			click("flow.zoomReset")
+			if node().W != base.W {
+				t.Fatalf("reset did not restore the original size: %v -> %v", base, node())
+			}
+			click("flow.zoomOut")
+			small := node()
+			if small.W >= base.W || small.H >= base.H {
+				t.Fatal("zoom out did not shrink node")
+			}
+			shot("small")
+			click("flow.tasksView")
+			click("flow.graph")
+			if node().W != small.W {
+				t.Fatal("switching views reset zoom")
+			}
+			tt.Pinch(node().Center(), 1.5)
+			tt.Frame()
+			large := node()
+			if large.W <= base.W {
+				t.Fatal("pinch did not magnify graph")
+			}
+			if math.Abs(float64(large.Center().X-small.Center().X)) > 1 {
+				t.Errorf("pinch moved the task away from the pointer: %v -> %v", small, large)
+			}
+			tt.Scroll(large.Center(), 40, 0)
+			tt.Frame()
+			if r := node(); math.Abs(float64(r.W-large.W)) > .01 || r.X >= large.X {
+				t.Fatalf("expected horizontal pan without zoom: %v -> %v", large, r)
+			}
+			tt.Wheel(node().Center(), 0, 60, false, ui.Ctrl)
+			tt.Frame()
+			if node().W >= large.W {
+				t.Fatal("modified wheel did not shrink graph")
+			}
+			tt.Pinch(node().Center(), 10)
+			if !tt.HasText("200%") {
+				t.Fatal("expected maximum zoom")
+			}
+			tt.Pinch(node().Center(), .01)
+			if !tt.HasText("50%") {
+				t.Fatal("expected minimum zoom")
+			}
+			tt.ClickAt(node().Center())
+			if !tt.HasText("task/sample-form") {
+				t.Fatal("zoomed task not selectable")
+			}
+		})
+	}
+}
 
 func TestFlowGraphMotion(t *testing.T) {
 	for _, tc := range []struct {
