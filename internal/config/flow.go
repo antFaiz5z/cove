@@ -87,9 +87,10 @@ const (
 )
 
 type Flow struct {
-	Autonomy string `json:"autonomy,omitempty"`
-	ToolPlan string `json:"tool_plan,omitempty"`
-	Advice   string `json:"advice,omitempty"`
+	Autonomy  string   `json:"autonomy,omitempty"`
+	ToolPlan  string   `json:"tool_plan,omitempty"`
+	Advice    string   `json:"advice,omitempty"`
+	AdviceFor []string `json:"advice_for,omitempty"` // Immutable worker IDs included in the current assistance prompt.
 
 	TeamName         string `json:"team_name,omitempty"`
 	TeamInstructions string `json:"team_instructions,omitempty"`

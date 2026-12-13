@@ -211,18 +211,24 @@ func (a *App) workerSlots(f *config.Flow) int {
 	return min(slots, available)
 }
 
+// A previous validation can return after pause and immediate resume.
+func (a *App) beginFlowLaunch(s *config.FlowStep) *int {
+	s.Running = true
+	if a.flow.launches == nil {
+		a.flow.launches = map[*config.FlowStep]*int{}
+	}
+	ticket := new(int)
+	a.flow.launches[s] = ticket
+	return ticket
+}
+
 func (a *App) scheduleBatch(f *config.Flow) {
 	if f.State == "cancelled" || f.Archived || a.flow.closed {
 		return
 	}
-	// Coalesce requests at a safe boundary. Do not start queued siblings
-	// while an active worker is waiting for the coordinator.
-	if pendingHelp(f) {
-		if flowRunning(f) {
-			a.flowTransition(f)
-			return
-		}
-		a.startFlow(f, "assist")
+	// A proposal or an uncertain answer must survive later sibling completions.
+	if f.Advice != "" && f.State == "paused" {
+		a.flowTransition(f)
 		return
 	}
 	wave := readyWorkers(f)
@@ -236,9 +242,15 @@ func (a *App) scheduleBatch(f *config.Flow) {
 		return
 	}
 	f.State, f.Error = "build", ""
+	if pendingHelp(f) && f.Advice == "" && !f.Steps[flowPlan].Running {
+		a.startAssistance(f)
+		if f.State == "paused" {
+			return
+		}
+	}
 	for _, i := range wave {
 		s := stepAt(f, i)
-		if s.Running || workerFinished(s) || s.Hold != "" || slots <= 0 {
+		if s.Help != "" || s.Running || workerFinished(s) || s.Hold != "" || slots <= 0 {
 			continue
 		}
 		repo := a.repoByID(f.RepoID)
@@ -259,14 +271,8 @@ func (a *App) scheduleBatch(f *config.Flow) {
 			continue
 		}
 		root, setup := repo.Path, a.RunSetupScript
-		s.Running = true
 		slots--
-		// An old validation can return after pause and immediate resume.
-		if a.flow.launches == nil {
-			a.flow.launches = map[*config.FlowStep]*int{}
-		}
-		ticket := new(int)
-		a.flow.launches[s] = ticket
+		ticket := a.beginFlowLaunch(s)
 		ctx := a.flowCtx()
 		go func() {
 			var err error
@@ -320,11 +326,16 @@ func (a *App) scheduleBatch(f *config.Flow) {
 	if !flowRunning(f) {
 		for _, i := range wave {
 			step := stepAt(f, i)
-			if !workerFinished(step) && step.Hold == "" {
+			if !workerFinished(step) && step.Help == "" && step.Hold == "" {
 				// Waiting for a global slot. A held sibling must not hide this run from refill.
 				a.flowTransition(f)
 				return
 			}
+		}
+		if f.Advice != "" {
+			f.State = "paused"
+			a.flowTransition(f)
+			return
 		}
 		for _, i := range wave {
 			s := stepAt(f, i)
@@ -356,7 +367,7 @@ func (a *App) checkFlowCompletion(th *Thread, m *Message) {
 	text := strings.TrimSpace(m.Text)
 	lines := strings.Split(text, "\n")
 	last := strings.Trim(strings.TrimSpace(lines[len(lines)-1]), "*_`")
-	if f.Phase == "build" {
+	if f.Phase == "build" && i != flowPlan {
 		// A tool call is provisional until the turn exits without a blocker or failure.
 		report, receipt, conflict := workerReceipt(lines)
 		if !conflict && (m.taskResult != nil || receipt) {

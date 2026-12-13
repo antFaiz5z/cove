@@ -130,6 +130,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 		if !pendingHelp(f) {
 			return
 		}
+		f.AdviceFor = nil
 		f.Phase = phase
 	}
 	var jobs []int
@@ -430,7 +431,7 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 	for _, f := range a.flow.runs {
 		for i := range firstTask + len(f.Tasks) {
 			step := stepAt(f, i)
-			if step.ThreadID != th.ID || !step.Running {
+			if step.ThreadID != th.ID || !step.Running || a.flow.launches[step] != nil {
 				continue
 			}
 			stepAt(f, i).Running = false
@@ -453,12 +454,16 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				a.flowTransition(f)
 				return
 			}
-			if m.outcome != "" {
-				a.handleTurnFailure(f, i, m)
+			if i == flowPlan && (f.Phase == "assist" || f.Phase == "build") {
+				if m.outcome != "" {
+					a.assistanceFailed(f, m.lastError)
+				} else {
+					a.finishAssistance(f, m)
+				}
 				return
 			}
-			if i == flowPlan && f.Phase == "assist" {
-				a.finishAssistance(f, m)
+			if m.outcome != "" {
+				a.handleTurnFailure(f, i, m)
 				return
 			}
 			if f.Phase == "build" && step.Help != "" {
