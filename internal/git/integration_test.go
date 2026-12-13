@@ -119,8 +119,13 @@ func TestIntegrationConflictRetry(t *testing.T) {
 		return Checkout{Path: path, Branch: b}
 	}
 	target := create("integration")
-	workers := []Checkout{create("first"), create("second")}
-	for _, tree := range workers {
+	workers := []Checkout{create("first"), create("second"), create("third")}
+	later := filepath.Join(workers[2].Path, "later.txt")
+	if err := os.WriteFile(later, []byte("third\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial := HeadSHA(ctx, workers[2].Path)
+	for _, tree := range workers[:2] {
 		if err := os.WriteFile(filepath.Join(tree.Path, "shared sample.txt"), []byte(tree.Branch+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -131,12 +136,18 @@ func TestIntegrationConflictRetry(t *testing.T) {
 		}
 	}
 
+	if HeadSHA(ctx, workers[2].Path) != initial {
+		t.Fatal("committed a later worker while integration was blocked")
+	}
 	preview, err := InspectMerge(ctx, target, workers)
-	if err != nil || preview.Tree != "" || preview.Incoming != HeadSHA(ctx, workers[1].Path) || len(preview.Files) != 1 || preview.Files[0].Path != "shared sample.txt" {
+	if err != nil || preview == nil || preview.Worker != 1 || preview.Tree != "" || preview.Incoming != HeadSHA(ctx, workers[1].Path) || len(preview.Files) != 1 || preview.Files[0].Path != "shared sample.txt" {
 		t.Fatalf("unexpected conflict: %+v %v", preview, err)
 	}
-	if err := CommitResolution(ctx, target, workers, preview); err == nil {
-		t.Fatal("committed unresolved index")
+	if file := preview.Files[0]; file.ChangeKind != "U" || file.OldContent != "first\n" || file.NewContent != "second\n" {
+		t.Fatalf("wrong conflict sides: %+v", file)
+	}
+	if err := CommitResolution(ctx, target, workers, preview); !errors.Is(err, ErrIntegrationConflict) {
+		t.Fatalf("unresolved index returned %v, want integration conflict", err)
 	}
 	stage := func(text string) {
 		t.Helper()
@@ -184,7 +195,23 @@ func TestIntegrationConflictRetry(t *testing.T) {
 	if err := Integrate(ctx, target, workers); err != nil {
 		t.Fatal(err)
 	}
-	if !IsAncestor(ctx, target.Path, preview.Incoming, "HEAD") {
-		t.Fatal("missing worker commit")
+	for _, worker := range workers {
+		head, err := worker.CleanHead(ctx)
+		if err != nil || !IsAncestor(ctx, target.Path, head, "HEAD") {
+			t.Fatalf("worker %s not fully integrated: %v", worker.Branch, err)
+		}
+	}
+	for name, want := range map[string]string{"shared sample.txt": "both\n", "later.txt": "third\n"} {
+		got, err := os.ReadFile(filepath.Join(target.Path, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("after retry %s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+	head, err := target.CleanHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Integrate(ctx, target, workers); err != nil || HeadSHA(ctx, target.Path) != head {
+		t.Fatalf("repeat integration changed the resolved batch: %v", err)
 	}
 }
