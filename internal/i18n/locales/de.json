@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "Anwenden",
   "settings.remote.customClear": "Leeren",
   "settings.remote.customStatusReady": "Konfiguriert",
-  "settings.remote.customStatusOff": "Nicht gesetzt"
+  "settings.remote.customStatusOff": "Nicht gesetzt",
+  "flow.overlapBannerOne": "Dateiüberschneidung: 1 Datei parallel geändert",
+  "flow.overlapBanner": "Dateiüberschneidung: {count} Dateien parallel geändert",
+  "flow.overlapNodeOne": "1 überschneidende Datei",
+  "flow.overlapNode": "{count} überschneidende Dateien",
+  "flow.overlapOpenFile": "Überschneidende Datei {file} prüfen",
+  "flow.overlapMore": "+{count} weitere"
 }

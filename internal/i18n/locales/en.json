@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "Apply",
   "settings.remote.customClear": "Clear",
   "settings.remote.customStatusReady": "Configured",
-  "settings.remote.customStatusOff": "Not set"
+  "settings.remote.customStatusOff": "Not set",
+  "flow.overlapBannerOne": "File overlap: 1 file modified in parallel",
+  "flow.overlapBanner": "File overlap: {count} files modified in parallel",
+  "flow.overlapNodeOne": "1 overlapping file",
+  "flow.overlapNode": "{count} overlapping files",
+  "flow.overlapOpenFile": "Inspect overlapping file {file}",
+  "flow.overlapMore": "+{count} more"
 }

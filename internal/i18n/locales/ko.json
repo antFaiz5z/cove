@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "적용",
   "settings.remote.customClear": "지우기",
   "settings.remote.customStatusReady": "설정됨",
-  "settings.remote.customStatusOff": "미설정"
+  "settings.remote.customStatusOff": "미설정",
+  "flow.overlapBannerOne": "파일 중복 경고: 파일 1개가 병렬 수정 중입니다",
+  "flow.overlapBanner": "파일 중복 경고: 파일 {count}개가 병렬 수정 중입니다",
+  "flow.overlapNodeOne": "중복 파일 1개",
+  "flow.overlapNode": "중복 파일 {count}개",
+  "flow.overlapOpenFile": "중복 파일 {file} 보기",
+  "flow.overlapMore": "외 {count}개"
 }

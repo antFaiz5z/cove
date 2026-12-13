@@ -38,6 +38,7 @@ type flowDiffKey struct {
 type flowWorkspace struct {
 	cleaning      map[*config.Flow]bool
 	initialMember int
+	initialTab    int
 	// A single user-authorized repair turn, never restored from preferences.
 	autoFix         map[*config.Flow]repairGrant
 	workerCap       int

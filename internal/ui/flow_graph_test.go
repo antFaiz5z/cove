@@ -12,6 +12,7 @@ import (
 
 	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/git"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -626,5 +627,284 @@ func TestTruncateTooltip(t *testing.T) {
 	}
 	if got := truncateTooltip("hello… extra", 6, 6); got != "hello…" {
 		t.Fatalf("double ellipsis produced: %q", got)
+	}
+}
+
+func TestFlowGraphOverlapWarningsAndNavigation(t *testing.T) {
+	const (
+		longPath  = "apps/workspace/internal/very/deeply/nested/module/shared_controller.go"
+		otherPath = "internal/api/routes.go"
+		thirdPath = "internal/api/handler.go"
+		extraPath = "zz/internal/api/schema.go"
+	)
+
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+
+			repo := a.Repos[0]
+			repo.IsDemo = false
+			a.Repos[0] = repo
+
+			roleUI := config.AgentRole{Provider: "claude", Name: "Frontend"}
+			roleAPI := config.AgentRole{Provider: "codex", Name: "Backend"}
+			roleDocs := config.AgentRole{Provider: "codex", Name: "Docs"}
+
+			f := a.newFlow(repo, "Parallel overlap check", [4]config.AgentRole{roleAPI, roleUI, roleAPI, roleUI})
+			f.State = "build"
+			f.Tasks = []config.FlowTask{
+				{ID: "ui", Title: "Build form", Role: roleUI, Step: config.FlowStep{ThreadID: "wt-ui", Running: true}},
+				{ID: "api", Title: "Build endpoint", Role: roleAPI, Step: config.FlowStep{ThreadID: "wt-api", Running: true}},
+				{ID: "docs", Title: "Write docs", Role: roleDocs, Step: config.FlowStep{ThreadID: "wt-docs", Running: true}},
+			}
+
+			uiThread := &Thread{
+				ID: "wt-ui", RepoID: repo.ID, WorktreePath: "/synthetic/wt-ui", Branch: "task/ui",
+				Title: "ui · Build form", Provider: ProviderClaude, Status: StatusRunning,
+				Files: []*DiffFile{
+					newDiffFile("shared_controller.go", longPath, "M", "package mod\nvar x = 1\n", "package mod\nvar x = 2\n"),
+					newDiffFile("routes.go", otherPath, "M", "package api\n", "package api\n// ui\n"),
+				},
+			}
+			apiThread := &Thread{
+				ID: "wt-api", RepoID: repo.ID, WorktreePath: "/synthetic/wt-api", Branch: "task/api",
+				Title: "api · Build endpoint", Provider: ProviderCodex, Status: StatusRunning,
+				Files: []*DiffFile{
+					newDiffFile("shared_controller.go", longPath, "M", "package mod\nvar x = 1\n", "package mod\nvar x = 3\n"),
+					newDiffFile("routes.go", otherPath, "M", "package api\n", "package api\n// api\n"),
+				},
+			}
+			docsThread := &Thread{
+				ID: "wt-docs", RepoID: repo.ID, WorktreePath: "/synthetic/wt-docs", Branch: "task/docs",
+				Title: "docs · Write docs", Provider: ProviderCodex, Status: StatusRunning,
+			}
+			a.Threads = append(a.Threads, uiThread, apiThread, docsThread)
+
+			a.showFlow(f)
+			tt.Frame()
+
+			shot := func(suffix string) {
+				if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+					savePNG(t, filepath.Join(dir, "graph-overlap-"+tc.name+"-"+suffix+".png"), tt.Image())
+				}
+			}
+
+			// 1. Without overlaps: no banner and no node overlap badges.
+			if tt.HasText(a.t("flow.overlapBannerOne")) || tt.HasText(a.tf("flow.overlapBanner", map[string]any{"count": 4})) {
+				t.Fatalf("unexpected overlap banner before any overlap exists: %v", tt.Texts())
+			}
+			uiBadgeOne := "ui · Build form · " + a.t("flow.overlapNodeOne")
+			if _, ok := tt.Find(uiBadgeOne); ok {
+				t.Fatal("unexpected node overlap badge before any overlap exists")
+			}
+			shot("none")
+
+			// 2. Inject synthetic overlaps (4 files, including a long path) and notify overlapRev.
+			a.overlaps.byRepo = map[string][]git.WorktreeOverlap{
+				repo.ID: {
+					{Left: "/synthetic/wt-api", Right: "/synthetic/wt-ui", Path: longPath, Lines: 7},
+					{Left: "/synthetic/wt-api", Right: "/synthetic/wt-ui", Path: thirdPath, Lines: 2},
+					{Left: "/synthetic/wt-api", Right: "/synthetic/wt-ui", Path: otherPath, Lines: 1},
+					{Left: "/synthetic/wt-api", Right: "/synthetic/wt-ui", Path: extraPath, Lines: 0},
+				},
+			}
+			bumpSig(a.sig.overlapRev)
+			tt.Frame()
+			shot("active")
+
+			wantBanner := a.tf("flow.overlapBanner", map[string]any{"count": 4})
+			if !tt.HasText(wantBanner) {
+				t.Fatalf("missing overlap banner %q in %v", wantBanner, tt.Texts())
+			}
+			wantMore := a.tf("flow.overlapMore", map[string]any{"count": 1})
+			if !tt.HasText(wantMore) {
+				t.Fatalf("missing overflow counter %q for >3 overlapping files in %v", wantMore, tt.Texts())
+			}
+
+			// Verify banner headline & file chips do not overflow the banner/window bounds.
+			bannerHeadline, ok := tt.Find(wantBanner)
+			if !ok || bannerHeadline.W <= 0 {
+				t.Fatalf("banner headline not measured: %+v", bannerHeadline)
+			}
+			winW := float32(tt.Image().Bounds().Dx())
+			if bannerHeadline.X < 0 || bannerHeadline.X+bannerHeadline.W > winW {
+				t.Fatalf("banner headline overflowed viewport: rect=%+v winW=%.0f", bannerHeadline, winW)
+			}
+
+			longChipLabel := a.tf("flow.overlapOpenFile", map[string]any{"file": longPath})
+			longChip, ok := tt.Find(longChipLabel)
+			if !ok || longChip.W <= 0 {
+				t.Fatalf("long-path file chip not found (%q)", longChipLabel)
+			}
+			// Default UI scale (14/13) scales the 220 DIP MaxWidth to ~237px; verify
+			// the long path is clamped well below its natural ~500px width and inside viewport.
+			if longChip.W > 260 || longChip.X < 0 || longChip.X+longChip.W > winW {
+				t.Fatalf("long-path file chip overflowed max width or viewport: chip=%+v winW=%.0f", longChip, winW)
+			}
+
+			// Verify overlapping parallel nodes render badges inside their card bounds,
+			// while the non-overlapping sibling node ("docs") has no badge.
+			uiBadgeLabel := "ui · Build form · " + a.tf("flow.overlapNode", map[string]any{"count": 4})
+			apiBadgeLabel := "api · Build endpoint · " + a.tf("flow.overlapNode", map[string]any{"count": 4})
+			docsBadgeLabel := "docs · Write docs · " + a.t("flow.overlapNodeOne")
+
+			uiNode, ok := tt.Find("ui · Build form")
+			if !ok {
+				t.Fatal("ui node not found")
+			}
+			uiBadge, ok := tt.Find(uiBadgeLabel)
+			if !ok || uiBadge.W <= 0 || uiBadge.H <= 0 {
+				t.Fatalf("ui overlap badge not found (%q)", uiBadgeLabel)
+			}
+			if uiBadge.X < uiNode.X-0.5 || uiBadge.X+uiBadge.W > uiNode.X+uiNode.W+0.5 ||
+				uiBadge.Y < uiNode.Y-0.5 || uiBadge.Y+uiBadge.H > uiNode.Y+uiNode.H+0.5 {
+				t.Fatalf("ui overlap badge overflowed node card: badge=%+v node=%+v", uiBadge, uiNode)
+			}
+			if _, ok := tt.Find(apiBadgeLabel); !ok {
+				t.Fatalf("api overlap badge not found (%q)", apiBadgeLabel)
+			}
+			if _, ok := tt.Find(docsBadgeLabel); ok {
+				t.Fatal("non-overlapping sibling node should not show overlap badge")
+			}
+
+			// 3. Clicking a banner file chip locates the file in the worker's Changes tab.
+			if err := tt.Click(longChipLabel); err != nil {
+				t.Fatalf("click overlap file chip: %v", err)
+			}
+			tt.Frame()
+			uiScope := "inspector-" + stepSlug(f, firstTask)
+			apiScope := "inspector-" + stepSlug(f, firstTask+1)
+			if got := a.flowDiffSelected(uiScope).Peek(); got != longPath {
+				t.Fatalf("expected ui inspector to select %q, got %q", longPath, got)
+			}
+			if !tt.HasText("task/ui") {
+				t.Fatalf("expected inspector to open ui worker, texts=%v", tt.Texts())
+			}
+			shot("located")
+
+			// Clicking the same banner chip again cycles to the second overlapping worker ("api").
+			if err := tt.Click(longChipLabel); err != nil {
+				t.Fatalf("second click on overlap file chip: %v", err)
+			}
+			tt.Frame()
+			if got := a.flowDiffSelected(apiScope).Peek(); got != longPath {
+				t.Fatalf("expected second click to cycle to api inspector with %q, got %q", longPath, got)
+			}
+			if !tt.HasText("task/api") {
+				t.Fatalf("expected inspector to switch to api worker, texts=%v", tt.Texts())
+			}
+
+			// 4. Clicking a node's overlap badge opens that worker's Changes tab without bubbling
+			// to the outer card's Chat-tab inspect handler.
+			if err := tt.Click(uiBadgeLabel); err != nil {
+				t.Fatalf("click ui node overlap badge: %v", err)
+			}
+			tt.Frame()
+			if got := a.flowDiffSelected(uiScope).Peek(); got != longPath {
+				t.Fatalf("expected ui badge click to select first sorted overlapping file %q, got %q", longPath, got)
+			}
+			if !tt.HasText("task/ui") || !tt.HasText(otherPath) {
+				t.Fatalf("expected ui worker Changes tab to stay open after badge click, texts=%v", tt.Texts())
+			}
+
+			// 5. Clearing overlaps removes both banner and node badges reactively.
+			delete(a.overlaps.byRepo, repo.ID)
+			bumpSig(a.sig.overlapRev)
+			tt.Frame()
+			if tt.HasText(wantBanner) {
+				t.Fatal("overlap banner persisted after overlaps were cleared")
+			}
+			if _, ok := tt.Find(uiBadgeLabel); ok {
+				t.Fatal("node overlap badge persisted after overlaps were cleared")
+			}
+		})
+	}
+}
+
+func TestFlowGraphOverlapSplitPaneUniqueKeysAndInlineLocate(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+
+	repo := a.Repos[0]
+	repo.IsDemo = false
+	a.Repos[0] = repo
+
+	lead := &Thread{ID: "lead-chat", RepoID: repo.ID, WorktreePath: "/synthetic/lead", Branch: "main", Title: "Coordinator", Provider: ProviderClaude}
+	uiTh := &Thread{
+		ID: "split-wt-ui", RepoID: repo.ID, WorktreePath: "/synthetic/split-ui", Branch: "task/split-ui",
+		Title: "ui · Form", Provider: ProviderClaude, Status: StatusRunning,
+		Files: []*DiffFile{newDiffFile("shared.go", "internal/shared.go", "M", "package p\n", "package p\n// ui\n")},
+	}
+	apiTh := &Thread{
+		ID: "split-wt-api", RepoID: repo.ID, WorktreePath: "/synthetic/split-api", Branch: "task/split-api",
+		Title: "api · Route", Provider: ProviderCodex, Status: StatusRunning,
+		Files: []*DiffFile{newDiffFile("shared.go", "internal/shared.go", "M", "package p\n", "package p\n// api\n")},
+	}
+	a.Threads = append(a.Threads, lead, uiTh, apiTh)
+
+	role := config.AgentRole{Provider: "codex", Name: "Worker"}
+	f := a.newFlow(repo, "Split pane overlap workflow", [4]config.AgentRole{role, role, role, role})
+	f.State = "build"
+	f.Steps[flowPlan].ThreadID = lead.ID
+	f.Tasks = []config.FlowTask{
+		{ID: "ui", Title: "Form", Role: role, Step: config.FlowStep{ThreadID: uiTh.ID, Running: true}},
+		{ID: "api", Title: "Route", Role: role, Step: config.FlowStep{ThreadID: apiTh.ID, Running: true}},
+	}
+	a.overlaps.byRepo = map[string][]git.WorktreeOverlap{
+		repo.ID: {{Left: "/synthetic/split-ui", Right: "/synthetic/split-api", Path: "internal/shared.go", Lines: 3}},
+	}
+
+	// Render the same coordinator thread (hosting the inline flow DAG) in two split panes simultaneously
+	// at a narrow viewport width to verify unique keys and non-overflowing badges/banner.
+	a.ActiveThreadID = lead.ID
+	a.resetChatPanes()
+	a.splitPane(a.Panes[0], &ChatPane{ID: "pane-right", Tabs: []*ChatTab{{ID: "tab-right", ThreadID: lead.ID}}}, SplitRight)
+	a.flow.page = ""
+	a.Sync()
+	tt.Resize(900, 620)
+	tt.Frame()
+
+	wantBanner := a.t("flow.overlapBannerOne")
+	if !tt.HasText(wantBanner) {
+		t.Fatalf("expected inline overlap banner in split panes, texts=%v", tt.Texts())
+	}
+	winW := float32(tt.Image().Bounds().Dx())
+	if banner, ok := tt.Find(wantBanner); !ok || banner.X < 0 || banner.X+banner.W > winW {
+		t.Fatalf("inline overlap banner overflowed narrow split pane: banner=%+v winW=%.0f", banner, winW)
+	}
+	uiNode, ok := tt.Find("ui · Form")
+	if !ok {
+		t.Fatal("inline ui node not found in narrow split pane")
+	}
+	uiBadgeLabel := "ui · Form · " + a.t("flow.overlapNodeOne")
+	uiBadge, ok := tt.Find(uiBadgeLabel)
+	if !ok || uiBadge.X < uiNode.X-0.5 || uiBadge.X+uiBadge.W > uiNode.X+uiNode.W+0.5 {
+		t.Fatalf("inline overlap badge overflowed node in narrow split pane: badge=%+v node=%+v", uiBadge, uiNode)
+	}
+
+	// Clicking an overlapping file chip in an inline split-pane card navigates to Flow Detail
+	// directly on the worker's Changes tab with that file selected.
+	chipLabel := a.tf("flow.overlapOpenFile", map[string]any{"file": "internal/shared.go"})
+	if err := tt.Click(chipLabel); err != nil {
+		t.Fatalf("click inline overlap file chip: %v", err)
+	}
+	tt.Frame()
+	if a.flow.page != "detail" || a.flow.selected != f {
+		t.Fatalf("expected navigation to flow detail, got page=%q selected=%v", a.flow.page, a.flow.selected)
+	}
+	scope := "inspector-" + stepSlug(f, firstTask)
+	if got := a.flowDiffSelected(scope).Peek(); got != "internal/shared.go" {
+		t.Fatalf("expected inline locate to select internal/shared.go, got %q", got)
+	}
+	if !tt.HasText("task/split-ui") || !tt.HasText("internal/shared.go") {
+		t.Fatalf("expected worker Changes tab in flow detail, texts=%v", tt.Texts())
 	}
 }

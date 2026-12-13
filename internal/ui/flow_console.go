@@ -90,6 +90,10 @@ func (a *App) renderFlowConsole(p components.Palette, f *config.Flow) {
 		return
 	}
 	panel := newFlowConsole(f, a.flow.initialMember)
+	if a.flow.initialTab == 1 {
+		panel.tab.Set(1)
+		a.flow.initialTab = 0
+	}
 	a.renderFlowRerunDialog(p, panel)
 	a.renderFlowCleanupDialog(p, panel)
 	if f.Archived {

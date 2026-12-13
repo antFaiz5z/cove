@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "Aplicar",
   "settings.remote.customClear": "Limpiar",
   "settings.remote.customStatusReady": "Configurado",
-  "settings.remote.customStatusOff": "Sin configurar"
+  "settings.remote.customStatusOff": "Sin configurar",
+  "flow.overlapBannerOne": "Superposición de archivos: 1 archivo modificado en paralelo",
+  "flow.overlapBanner": "Superposición de archivos: {count} archivos modificados en paralelo",
+  "flow.overlapNodeOne": "1 archivo superpuesto",
+  "flow.overlapNode": "{count} archivos superpuestos",
+  "flow.overlapOpenFile": "Inspeccionar archivo superpuesto {file}",
+  "flow.overlapMore": "+{count} más"
 }

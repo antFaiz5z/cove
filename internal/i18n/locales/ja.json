@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "適用",
   "settings.remote.customClear": "クリア",
   "settings.remote.customStatusReady": "設定済み",
-  "settings.remote.customStatusOff": "未設定"
+  "settings.remote.customStatusOff": "未設定",
+  "flow.overlapBannerOne": "ファイル重複警告：1 件のファイルが並列変更されています",
+  "flow.overlapBanner": "ファイル重複警告：{count} 件のファイルが並列変更されています",
+  "flow.overlapNodeOne": "重複ファイル 1 件",
+  "flow.overlapNode": "重複ファイル {count} 件",
+  "flow.overlapOpenFile": "重複ファイル {file} を確認",
+  "flow.overlapMore": "他 {count} 件"
 }

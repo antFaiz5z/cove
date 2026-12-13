@@ -3,6 +3,8 @@ package coveui
 import (
 	"fmt"
 	"math"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"cove/internal/components"
@@ -433,7 +435,287 @@ func focusedGraphNode(f *config.Flow, panel *flowConsole) int {
 	}
 }
 
+func flowGraphScope(f *config.Flow, panel *flowConsole) string {
+	if panel != nil && panel.scope != "" {
+		return panel.scope
+	}
+	if f != nil && f.ID != "" {
+		return "flow-" + f.ID
+	}
+	return "flow"
+}
+
+func isParallelWorkerNode(i int) bool {
+	return i == flowFront || i == flowBack || i >= firstTask
+}
+
+type flowNodeOverlap struct {
+	files   []string
+	warning string
+}
+
+type flowFileOverlap struct {
+	path         string
+	workers      []int
+	lines        int
+	primaryIndex int
+	warning      string
+}
+
+type flowGraphOverlaps struct {
+	byNode map[int]flowNodeOverlap
+	files  []flowFileOverlap
+}
+
+func threadHasDiffPath(th *Thread, path string) bool {
+	if th == nil || path == "" {
+		return false
+	}
+	for _, f := range th.Files {
+		if f.Path == path {
+			return true
+		}
+	}
+	for j := len(th.Messages) - 1; j >= 0; j-- {
+		if diff := th.Messages[j].InlineDiff; diff != nil && len(diff.Files) > 0 {
+			for _, f := range diff.Files {
+				if f.Path == path {
+					return true
+				}
+			}
+			break
+		}
+	}
+	return false
+}
+
+// flowNodeOverlapFor reads overlap matches for one flow worker directly from
+// the cached overlap.go state without triggering any git scan.
+func (a *App) flowNodeOverlapFor(f *config.Flow, i int) flowNodeOverlap {
+	if f == nil || f.Archived || !isParallelWorkerNode(i) {
+		return flowNodeOverlap{}
+	}
+	step := stepAt(f, i)
+	if step.Skipped {
+		return flowNodeOverlap{}
+	}
+	th := a.threadByID(step.ThreadID)
+	if th == nil {
+		return flowNodeOverlap{}
+	}
+	warning := a.overlapWarning(th, "")
+	if warning == "" {
+		return flowNodeOverlap{}
+	}
+	dir := filepath.Clean(expandHome(th.WorktreePath))
+	var files []string
+	seen := make(map[string]bool)
+	for _, m := range a.overlaps.byRepo[th.RepoID] {
+		other := m.Left
+		if dir == m.Left {
+			other = m.Right
+		} else if dir != m.Right {
+			continue
+		}
+		if a.overlapTask(th.RepoID, other) == "" || seen[m.Path] {
+			continue
+		}
+		seen[m.Path] = true
+		files = append(files, m.Path)
+	}
+	return flowNodeOverlap{files: files, warning: warning}
+}
+
+func (a *App) collectFlowOverlaps(f *config.Flow) flowGraphOverlaps {
+	if f == nil || f.Archived {
+		return flowGraphOverlaps{}
+	}
+	var out flowGraphOverlaps
+	fileMap := make(map[string]*flowFileOverlap)
+	for _, i := range workerIndexes(f) {
+		step := stepAt(f, i)
+		if step.Skipped {
+			continue
+		}
+		th := a.threadByID(step.ThreadID)
+		if th == nil {
+			continue
+		}
+		warning := a.overlapWarning(th, "")
+		if warning == "" {
+			continue
+		}
+		dir := filepath.Clean(expandHome(th.WorktreePath))
+		var nodeFiles []string
+		seenNodeFile := make(map[string]bool)
+		for _, m := range a.overlaps.byRepo[th.RepoID] {
+			other := m.Left
+			if dir == m.Left {
+				other = m.Right
+			} else if dir != m.Right {
+				continue
+			}
+			if a.overlapTask(th.RepoID, other) == "" {
+				continue
+			}
+			if !seenNodeFile[m.Path] {
+				seenNodeFile[m.Path] = true
+				nodeFiles = append(nodeFiles, m.Path)
+			}
+			entry := fileMap[m.Path]
+			if entry == nil {
+				entry = &flowFileOverlap{
+					path:         m.Path,
+					primaryIndex: i,
+					warning:      a.overlapWarning(th, m.Path),
+				}
+				fileMap[m.Path] = entry
+			}
+			if !slices.Contains(entry.workers, i) {
+				entry.workers = append(entry.workers, i)
+			}
+			if m.Lines > entry.lines {
+				entry.lines = m.Lines
+			}
+			// Prefer a worker whose loaded diff list already contains the file so
+			// clicking a banner chip immediately expands the diff view when available.
+			if primaryTh := a.threadByID(stepAt(f, entry.primaryIndex).ThreadID); !threadHasDiffPath(primaryTh, m.Path) && threadHasDiffPath(th, m.Path) {
+				entry.primaryIndex = i
+				entry.warning = a.overlapWarning(th, m.Path)
+			}
+		}
+		if len(nodeFiles) > 0 {
+			if out.byNode == nil {
+				out.byNode = make(map[int]flowNodeOverlap)
+			}
+			out.byNode[i] = flowNodeOverlap{files: nodeFiles, warning: warning}
+		}
+	}
+	if len(fileMap) == 0 {
+		return out
+	}
+	out.files = make([]flowFileOverlap, 0, len(fileMap))
+	for _, entry := range fileMap {
+		out.files = append(out.files, *entry)
+	}
+	slices.SortFunc(out.files, func(a, b flowFileOverlap) int {
+		return strings.Compare(a.path, b.path)
+	})
+	return out
+}
+
+func (a *App) locateFlowOverlap(f *config.Flow, panel *flowConsole, member int, path string) {
+	if f == nil || panel == nil {
+		return
+	}
+	target := panel.run
+	if target == nil {
+		target = f
+	}
+	if path != "" {
+		a.flowDiffSelected("inspector-" + stepSlug(target, member)).Set(path)
+	}
+	if panel.inline {
+		a.showFlowMemberFile(target, member, path)
+		return
+	}
+	panel.member.Set(member)
+	panel.open.Set(true)
+	panel.tab.Set(1)
+}
+
+func (a *App) renderFlowOverlapBanner(p components.Palette, f *config.Flow, panel *flowConsole, scope string) {
+	ui.Dynamic(func() {
+		// Standalone graph tests may invoke renderFlowGraph without mounting a.View
+		// (which initializes a.sig), so guard overlapRev before subscribing.
+		if a.sig.overlapRev != nil {
+			a.sig.overlapRev.Get()
+		}
+		ov := a.collectFlowOverlaps(f)
+		if len(ov.files) == 0 {
+			return
+		}
+		headline := a.t("flow.overlapBannerOne")
+		if len(ov.files) > 1 {
+			headline = a.tf("flow.overlapBanner", map[string]any{"count": len(ov.files)})
+		}
+		ui.Row().Key(scope+"-overlap-banner-"+f.ID).Style(
+			s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center), s.Wrap(true),
+			s.Background(p.WarningBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.BorderSubtle),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Shrink(1)).Children(func() {
+				ui.Icon(icons.alertCircle).Style(s.FontSize(13), s.TextColor(p.Warning), s.NoShrink(true))
+				ui.Text(headline).Tooltip(headline).Style(
+					s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Warning),
+					s.SingleLine(true), s.MinWidth(0),
+				)
+			})
+			const maxChips = 3
+			shown := ov.files
+			extra := 0
+			if len(shown) > maxChips {
+				extra = len(shown) - maxChips
+				shown = shown[:maxChips]
+			}
+			for _, item := range shown {
+				file := item
+				tip := file.warning
+				if tip == "" {
+					tip = file.path
+				}
+				chipLabel := a.tf("flow.overlapOpenFile", map[string]any{"file": file.path})
+				btn := ui.ButtonBase().Key(scope+"-overlap-file-"+f.ID+"-"+file.path).
+					Label(chipLabel).Tooltip(truncateTooltip(tip, 280, 6)).
+					Style(
+						s.Padding(2, 8), s.Radius(components.RadiusPill), s.Gap(4), s.Align(s.Center),
+						s.MaxWidth(220), s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip),
+						s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Warning.Alpha(0.35)),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(p.SurfaceMuted), s.BorderColor(p.Warning)),
+						components.PressScale(0.97), components.HoverTransition,
+					).OnClick(func() {
+					target := file.primaryIndex
+					if !panel.inline && panel.open.Peek() && panel.tab.Peek() == 1 && len(file.workers) > 1 {
+						cur := panel.member.Peek()
+						if pos := slices.Index(file.workers, cur); pos >= 0 {
+							if a.flowDiffSelected("inspector-"+stepSlug(f, cur)).Peek() == file.path {
+								target = file.workers[(pos+1)%len(file.workers)]
+							}
+						}
+					}
+					a.locateFlowOverlap(f, panel, target, file.path)
+				})
+				btn.Children(func() {
+					ui.Text(file.path).Style(
+						s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.TextColor(p.Text),
+						s.SingleLine(true), s.MinWidth(0), s.Shrink(1),
+					)
+					if file.lines > 0 {
+						ui.Textf("·%d", file.lines).Style(
+							s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums),
+							s.TextColor(p.Warning), s.NoShrink(true),
+						)
+					}
+				})
+			}
+			if extra > 0 {
+				moreTip := make([]string, 0, extra)
+				for _, hidden := range ov.files[maxChips:] {
+					moreTip = append(moreTip, hidden.path)
+				}
+				moreLabel := a.tf("flow.overlapMore", map[string]any{"count": extra})
+				ui.Text(moreLabel).Tooltip(truncateTooltip(strings.Join(moreTip, "\n"), 280, 6)).Style(
+					s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(p.Warning),
+					s.SingleLine(true), s.NoShrink(true),
+				)
+			}
+		})
+	})
+}
+
 func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowConsole) {
+	scope := flowGraphScope(f, panel)
 	levels := flowLevels(f)
 	minimum := float32(160)
 	if len(levels) == 3 {
@@ -452,118 +734,121 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 	var panStartWin, panStartScroll ui.Point
 
 	scaledHeight := func() float32 { return height * panel.zoom.Get() }
-	frame := ui.Row().Key(panel.scope + "-graph-scroll").TrackScroll(scroll)
-	size := frame.Size()
-	// Remember the last measured viewport width across Dynamic rebuilds so frame 1
-	// lays out at the real width and TrackScroll does not clamp horizontal scroll to 0.
-	viewWidth := func() float32 {
-		if w := size.Get().Width; w > 0 {
-			panel.graphViewWidth = w
-			return w
-		}
-		return panel.graphViewWidth
-	}
-	width := func() float32 { return max(viewWidth(), minWidth) }
-	scaledWidth := func() float32 { return width() * panel.zoom.Get() }
-	insetX := func() float32 { return max(0, (viewWidth()-scaledWidth())/2) }
-	insetY := func() float32 {
-		vh := size.Get().Height
-		if vh <= 0 {
-			vh = viewHeight
-		}
-		return max(0, (vh-scaledHeight())/2)
-	}
-	canPan := func() bool {
-		vw := viewWidth()
-		vh := size.Get().Height
-		if vh <= 0 {
-			vh = viewHeight
-		}
-		return scaledWidth() > vw+1 || scaledHeight() > vh+1
-	}
-
-	// Keep the graph viewport height stable across zoom changes so content below
-	// the card never shifts while zooming out.
-	frame.Style(
-		s.Width(s.Fill), s.Height(viewHeight), s.Overflow(s.ScrollBoth), s.Background(p.Background),
-		s.Cursor(func() s.CursorShape {
-			if panning.Get() {
-				return s.CursorGrabbing
+	ui.Column().Key(scope + "-graph-wrap").Style(s.Width(s.Fill)).Children(func() {
+		a.renderFlowOverlapBanner(p, f, panel, scope)
+		frame := ui.Row().Key(scope + "-graph-scroll").TrackScroll(scroll)
+		size := frame.Size()
+		// Remember the last measured viewport width across Dynamic rebuilds so frame 1
+		// lays out at the real width and TrackScroll does not clamp horizontal scroll to 0.
+		viewWidth := func() float32 {
+			if w := size.Get().Width; w > 0 {
+				panel.graphViewWidth = w
+				return w
 			}
-			if canPan() {
-				return s.CursorGrab
+			return panel.graphViewWidth
+		}
+		width := func() float32 { return max(viewWidth(), minWidth) }
+		scaledWidth := func() float32 { return width() * panel.zoom.Get() }
+		insetX := func() float32 { return max(0, (viewWidth()-scaledWidth())/2) }
+		insetY := func() float32 {
+			vh := size.Get().Height
+			if vh <= 0 {
+				vh = viewHeight
 			}
-			return s.CursorDefault
-		}),
-	)
+			return max(0, (vh-scaledHeight())/2)
+		}
+		canPan := func() bool {
+			vw := viewWidth()
+			vh := size.Get().Height
+			if vh <= 0 {
+				vh = viewHeight
+			}
+			return scaledWidth() > vw+1 || scaledHeight() > vh+1
+		}
 
-	zoomAt := func(x, y, factor float32) {
-		// Keep the graph point under the pointer stationary, accounting for
-		// the centered canvas when zooming from smaller than the viewport.
-		left, top := scroll.X()+x-insetX(), scroll.Y()+y-insetY()
-		old := panel.zoom.Peek()
-		panel.setGraphZoom(old * factor)
-		ratio := panel.zoom.Peek() / old
-		scroll.ScrollTo(left*ratio-x+insetX(), top*ratio-y+insetY())
-	}
+		// Keep the graph viewport height stable across zoom changes so content below
+		// the card never shifts while zooming out.
+		frame.Style(
+			s.Width(s.Fill), s.Height(viewHeight), s.Overflow(s.ScrollBoth), s.Background(p.Background),
+			s.Cursor(func() s.CursorShape {
+				if panning.Get() {
+					return s.CursorGrabbing
+				}
+				if canPan() {
+					return s.CursorGrab
+				}
+				return s.CursorDefault
+			}),
+		)
 
-	panel.fitGraph = func() {
-		sz := size.Peek()
-		viewW, viewH := sz.Width, sz.Height
-		if viewW <= 0 {
-			viewW = minWidth
+		zoomAt := func(x, y, factor float32) {
+			// Keep the graph point under the pointer stationary, accounting for
+			// the centered canvas when zooming from smaller than the viewport.
+			left, top := scroll.X()+x-insetX(), scroll.Y()+y-insetY()
+			old := panel.zoom.Peek()
+			panel.setGraphZoom(old * factor)
+			ratio := panel.zoom.Peek() / old
+			scroll.ScrollTo(left*ratio-x+insetX(), top*ratio-y+insetY())
 		}
-		if viewH <= 0 {
-			viewH = viewHeight
-		}
-		w := max(viewW, minWidth)
-		fitZoom := min(float32(1), min(viewW/w, viewH/height))
-		panel.setGraphZoom(fitZoom)
-		scroll.ScrollTo(0, 0)
-	}
 
-	frame.OnPinch(func(ev ui.Pinch) {
-		zoomAt(ev.X, ev.Y, ev.Scale)
-	}).OnScroll(func(ev ui.ScrollEvent) bool {
-		if ev.Mods&(ui.Cmd|ui.Ctrl) == 0 || ev.DY == 0 {
-			return false
+		panel.fitGraph = func() {
+			sz := size.Peek()
+			viewW, viewH := sz.Width, sz.Height
+			if viewW <= 0 {
+				viewW = minWidth
+			}
+			if viewH <= 0 {
+				viewH = viewHeight
+			}
+			w := max(viewW, minWidth)
+			fitZoom := min(float32(1), min(viewW/w, viewH/height))
+			panel.setGraphZoom(fitZoom)
+			scroll.ScrollTo(0, 0)
 		}
-		if !ev.Momentum {
-			zoomAt(ev.X, ev.Y, wheelZoomFactor(ev.DY, .004))
-		}
-		return true
-	}).OnPointer(func(ev ui.PointerEvent) {
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button == 0 || ev.Button == 2 {
-				sz := size.Peek()
-				curW := max(sz.Width, minWidth) * panel.zoom.Peek()
-				curH := height * panel.zoom.Peek()
-				if curW > sz.Width+1 || curH > sz.Height+1 {
-					panning.Set(true)
-					panStartWin = ev.Window
-					panStartScroll = ui.Point{X: scroll.X(), Y: scroll.Y()}
+
+		frame.OnPinch(func(ev ui.Pinch) {
+			zoomAt(ev.X, ev.Y, ev.Scale)
+		}).OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.Mods&(ui.Cmd|ui.Ctrl) == 0 || ev.DY == 0 {
+				return false
+			}
+			if !ev.Momentum {
+				zoomAt(ev.X, ev.Y, wheelZoomFactor(ev.DY, .004))
+			}
+			return true
+		}).OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 || ev.Button == 2 {
+					sz := size.Peek()
+					curW := max(sz.Width, minWidth) * panel.zoom.Peek()
+					curH := height * panel.zoom.Peek()
+					if curW > sz.Width+1 || curH > sz.Height+1 {
+						panning.Set(true)
+						panStartWin = ev.Window
+						panStartScroll = ui.Point{X: scroll.X(), Y: scroll.Y()}
+					}
+				}
+			case ui.PointerMove:
+				if panning.Peek() {
+					scroll.ScrollTo(
+						max(0, panStartScroll.X-(ev.Window.X-panStartWin.X)),
+						max(0, panStartScroll.Y-(ev.Window.Y-panStartWin.Y)),
+					)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if panning.Peek() {
+					panning.Set(false)
 				}
 			}
-		case ui.PointerMove:
-			if panning.Peek() {
-				scroll.ScrollTo(
-					max(0, panStartScroll.X-(ev.Window.X-panStartWin.X)),
-					max(0, panStartScroll.Y-(ev.Window.Y-panStartWin.Y)),
-				)
-			}
-		case ui.PointerRelease, ui.PointerCancel:
-			if panning.Peek() {
-				panning.Set(false)
-			}
-		}
-	})
-	frame.Children(func() {
-		// Scale changes paint and hit testing only. Give the scroller the
-		// scaled bounds while keeping nodes and wires in one coordinate space.
-		ui.Box().Style(s.Width(scaledWidth), s.Height(scaledHeight), s.NoShrink(true), s.Overflow(s.Clip), s.X(insetX), s.Y(insetY)).Children(func() {
-			ui.Dynamic(func() {
-				a.renderFlowCanvas(p, f, panel, levels, width())
+		})
+		frame.Children(func() {
+			// Scale changes paint and hit testing only. Give the scroller the
+			// scaled bounds while keeping nodes and wires in one coordinate space.
+			ui.Box().Style(s.Width(scaledWidth), s.Height(scaledHeight), s.NoShrink(true), s.Overflow(s.Clip), s.X(insetX), s.Y(insetY)).Children(func() {
+				ui.Dynamic(func() {
+					a.renderFlowCanvas(p, f, panel, levels, width())
+				})
 			})
 		})
 	})
@@ -656,8 +941,9 @@ func (a *App) renderFlowCanvas(p components.Palette, f *config.Flow, panel *flow
 		}
 
 		// Layer 3: interactive node cards.
+		scope := flowGraphScope(f, panel)
 		for n, level := range levels {
-			ui.Column().Key(fmt.Sprintf("%s-level-%d", panel.scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(nodeRowGap)).Children(func() {
+			ui.Column().Key(fmt.Sprintf("%s-level-%d", scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(nodeRowGap)).Children(func() {
 				for _, index := range level {
 					a.renderGraphNode(p, f, panel, index, w)
 				}
@@ -709,28 +995,91 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 	if i >= firstTask {
 		full = stepTooltip(a, f, i)
 	}
+	scope := flowGraphScope(f, panel)
 	hoveredSig := panel.ensureHoveredNode()
-	ui.ButtonBase().Key(panel.scope+"-node-"+stepSlug(f, i)).Label(title).Tooltip(full).Disabled(i >= firstTask && panel.run != f).Style(
-		s.Width(width), s.Height(nodeHeight), s.Padding(12), s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.SpaceBetween),
+	var nodeWarn *ui.Memo[string]
+	if !f.Archived && isParallelWorkerNode(i) && !stepAt(f, i).Skipped {
+		if th := a.threadByID(stepAt(f, i).ThreadID); th != nil {
+			if a.sig.overlapRev != nil {
+				nodeWarn = a.watchOverlap(th, "")
+			} else {
+				nodeWarn = ui.NewMemo(func() string { return a.overlapWarning(th, "") })
+			}
+		}
+	}
+	disabled := i >= firstTask && panel.run != f
+	cardAttrs := []s.Attr{
+		s.Width(width), s.Height(nodeHeight), s.Padding(12), s.Align(s.Start), s.Justify(s.SpaceBetween),
 		s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(func() s.Color {
 			if !panel.inline && panel.open.Get() && (panel.member.Get() == session || panel.member.Get() == i) {
 				return p.Text
 			}
+			if nodeWarn != nil && nodeWarn.Get() != "" {
+				return p.Warning.Alpha(0.6)
+			}
 			return p.Border
-		}), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(p.SurfaceMuted), s.BorderColor(p.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: p.ShadowSoft})),
-		components.PressScale(0.985), components.HoverTransition,
-	).OnHover(func(in bool) {
+		}),
+	}
+	if !disabled {
+		cardAttrs = append(cardAttrs,
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(p.SurfaceMuted), s.BorderColor(p.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: p.ShadowSoft})),
+			components.PressScale(0.985), components.HoverTransition,
+		)
+	} else {
+		cardAttrs = append(cardAttrs, s.Opacity(0.5))
+	}
+	// Keep OnClick on the outer ui.Column (without RoleButton) so clicking the
+	// card inspects the member session while the inner overlap badge button
+	// handles its own click to jump straight to the overlapping file.
+	card := ui.Column().Key(scope + "-node-" + stepSlug(f, i)).Label(title).Tooltip(full).Style(cardAttrs...).OnHover(func(in bool) {
 		if in {
 			hoveredSig.Set(i)
 		} else if hoveredSig.Peek() == i {
 			hoveredSig.Set(-1)
 		}
-	}).OnClick(func() { panel.inspect(session) }).Children(func() {
+	})
+	if !disabled {
+		card.Focusable().OnClick(func() { panel.inspect(session) })
+	}
+	card.Children(func() {
 		ui.Text(title).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(13), s.SingleLine(true), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			renderProviderIcon(Provider(role.Provider), 16, p)
 			ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
+			if nodeWarn != nil {
+				ui.DynamicOn(nodeWarn.Get, func(warning string) {
+					if warning == "" {
+						return
+					}
+					ov := a.flowNodeOverlapFor(f, i)
+					if len(ov.files) == 0 {
+						return
+					}
+					badgeText := a.t("flow.overlapNodeOne")
+					if len(ov.files) > 1 {
+						badgeText = a.tf("flow.overlapNode", map[string]any{"count": len(ov.files)})
+					}
+					badgeKey := scope + "-node-overlap-" + stepSlug(f, i) + "-" + workerID(f, i)
+					badge := ui.ButtonBase().Key(badgeKey).Label(title+" · "+badgeText).Tooltip(truncateTooltip(warning, 280, 6)).Style(
+						s.Padding(1, 6), s.Radius(components.RadiusPill), s.Gap(3), s.Align(s.Center),
+						s.NoShrink(true), s.Overflow(s.Clip),
+						s.Background(p.WarningBg), s.BorderWidth(1), s.BorderColor(p.Warning.Alpha(0.35)),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(p.Warning)),
+						components.PressScale(0.95), components.HoverTransition,
+					).OnClick(func() {
+						a.locateFlowOverlap(f, panel, i, ov.files[0])
+					})
+					badge.Children(func() {
+						ui.Icon(icons.alertCircle).Style(s.FontSize(10), s.TextColor(p.Warning), s.NoShrink(true))
+						ui.Textf("%d", len(ov.files)).Style(
+							s.Font(p.EffectiveMonoFont()), s.FontSize(10), s.FontWeight(components.WeightMedium),
+							s.FontFeatures(components.TabularNums), s.TextColor(p.Warning), s.SingleLine(true),
+						)
+					})
+				})
+			}
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
 			if spinning && !ui.Current().Preferences().ReduceMotion {

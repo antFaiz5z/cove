@@ -84,7 +84,19 @@ func (a *App) showFlow(f *config.Flow) {
 }
 
 func (a *App) showFlowMember(f *config.Flow, member int) {
+	a.showFlowMemberTab(f, member, 0)
+}
+
+func (a *App) showFlowMemberFile(f *config.Flow, member int, path string) {
+	if f != nil && path != "" {
+		a.flowDiffSelected("inspector-" + stepSlug(f, member)).Set(path)
+	}
+	a.showFlowMemberTab(f, member, 1)
+}
+
+func (a *App) showFlowMemberTab(f *config.Flow, member, tab int) {
 	a.flow.initialMember = member
+	a.flow.initialTab = tab
 	if a.flow.page != "editPlan" {
 		switch a.flow.page {
 		case "", "center", "inbox", "agents":

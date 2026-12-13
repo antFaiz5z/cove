@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "应用",
   "settings.remote.customClear": "清除",
   "settings.remote.customStatusReady": "已配置",
-  "settings.remote.customStatusOff": "未配置"
+  "settings.remote.customStatusOff": "未配置",
+  "flow.overlapBannerOne": "文件重叠预警：1 个文件被并行修改",
+  "flow.overlapBanner": "文件重叠预警：{count} 个文件被并行修改",
+  "flow.overlapNodeOne": "1 个重叠文件",
+  "flow.overlapNode": "{count} 个重叠文件",
+  "flow.overlapOpenFile": "查看重叠文件 {file}",
+  "flow.overlapMore": "另有 {count} 个"
 }

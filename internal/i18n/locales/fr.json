@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "Appliquer",
   "settings.remote.customClear": "Effacer",
   "settings.remote.customStatusReady": "Configuré",
-  "settings.remote.customStatusOff": "Non défini"
+  "settings.remote.customStatusOff": "Non défini",
+  "flow.overlapBannerOne": "Chevauchement de fichiers : 1 fichier modifié en parallèle",
+  "flow.overlapBanner": "Chevauchement de fichiers : {count} fichiers modifiés en parallèle",
+  "flow.overlapNodeOne": "1 fichier en chevauchement",
+  "flow.overlapNode": "{count} fichiers en chevauchement",
+  "flow.overlapOpenFile": "Examiner le fichier en chevauchement {file}",
+  "flow.overlapMore": "+{count} de plus"
 }
