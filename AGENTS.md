@@ -8,8 +8,9 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 
 - **Pure Go, `CGO_ENABLED=0` always.** Never introduce `import "C"` or CGO-dependent libraries (such as `git2go` or CGO SQLite). Shell out to system `git` / `gh` via `os/exec` and use MyGo's purego `plugins/terminal` (`libghostty-vt`) for embedded terminals.
 - **Native UI only.** Do not add WebView pages, HTML/JS frontends, Node, or Bun runtime dependencies. All UI is written in Go using `github.com/egoist/mygo/ui`, `ui/editor`, `ui/markdown`, and `plugins/terminal`.
-- **Strict package boundary.** `internal/components` is Cove's reusable, domain-agnostic native UI kit. It must never import `internal/ui` or reference Cove domain types (`Repo`, `Thread`, `ChatTab`). Dependency flow is strictly unidirectional:
-  `main` -> `internal/ui` -> (`internal/components`, `internal/agent`, `internal/git`, `internal/config`, `internal/i18n`, `internal/updater`) -> `github.com/egoist/mygo/ui`.
+- **Keep dependencies one-way.** The shared desktop path is `main -> internal/ui -> internal/core -> (internal/agent, internal/git, internal/config, internal/i18n)`. The headless path is `cmd/cove-serve -> internal/remote -> internal/core`. The desktop also imports `internal/remote` and adapts workspace state in `internal/ui/remote_bridge.go`.
+  - Only the four services above may be direct Cove imports of `internal/core`. Keep `internal/ui`, `internal/components`, `internal/remote` and `cmd/cove-serve` out of its entire dependency graph. Keep the headless server free of GUI dependencies.
+  - `internal/ui` can use services directly and owns Flow orchestration and rendering. Keep `internal/components` reusable and domain-agnostic. It may use MyGo UI but must never depend on another Cove package or reference domain types such as `Repo`, `Thread`, `ChatTab` or `Flow`.
 - **Unique keys everywhere.** Every dynamic list item, tab, split pane, menu item, and per-tab input must use a stable, unique `c.Key(...)`. Remember that two split panes can render simultaneously; scope per-pane and per-tab widget keys with `pane.ID` / `tab.ID`. `ui.NewTester` panics on duplicate keys under the same parent.
 - **Never block the UI frame.** Run `git`, `gh`, CLI agent streams, update checks/downloads, and local hook servers on background goroutines, then apply state mutations on the UI thread via `app.Win.Update(func() { ... })`.
 - **Keep headless tests deterministic and isolated.** Never spawn real PTY shells or hit the public internet in unit tests (use `httptest.NewServer` for HTTP logic). Tests must call `app.DisableLiveTerminal()` and use synthetic fixtures only.
@@ -21,20 +22,35 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 ```text
 cove/
 ├── main.go                       # Desktop window bootstrap, native app menu, shutdown cleanup
+├── cmd/cove-serve/main.go        # Headless entry point for the remote server
 ├── go.mod                        # Pure-Go module depending on github.com/egoist/mygo
 ├── DESIGN.md                     # Visual design system specification (getdesign.md format)
 ├── AGENTS.md                     # Engineering rules and repository guide for coding agents
 └── internal/
+    ├── core/                     # Shared workspace engine, models and events
+    │   ├── engine.go             # Repository, worktree, thread and agent operations
+    │   ├── types.go              # Workspace snapshots and request types
+    │   ├── eventbus.go           # Event distribution and replay
+    │   ├── stream.go             # Agent stream handling
+    │   ├── timeline.go           # Conversation timeline
+    │   ├── questions.go          # Agent questions and answers
+    │   ├── attachments.go        # Message attachments
+    │   ├── diff.go               # Workspace diffs
+    │   └── dependencies_test.go  # Core and component import boundaries
+    ├── remote/                   # Remote API shared by the desktop and headless server
     ├── agent/                    # Local CLI streaming runners (claude, codex, agy), PATH detection, loopback Hook server
     │   ├── types.go              # Provider, PermissionMode, Event, RunRequest, RunHandle, DetectCLIs, ExecRunner
     │   ├── claude.go             # Claude Code CLI args & stream-json parser (--output-format stream-json, --resume)
     │   ├── codex.go              # OpenAI Codex CLI args & JSONL parser (codex exec --json, exec resume)
     │   ├── antigravity.go        # Antigravity CLI args & stream-json parser (agy -p --output-format stream-json)
+    │   ├── check.go              # RunCheck argument parsing and local command execution
     │   ├── hook.go               # Loopback HTTP Hook server (PreToolUse blocking approval, Notification, Stop)
     │   ├── proc_unix.go          # Process-group isolation (Setpgid) and full subtree termination on cancel
     │   └── agent_test.go         # Synthetic stream parser, Hook server, and subprocess cancellation unit tests
     ├── git/                      # Pure-Go wrappers around system git & gh CLIs
     │   ├── git.go                # InspectRepo, CreateWorktree, RemoveWorktree, StatusAndDiffs, CommitAndPush, CreatePR, OpenInEditor
+    │   ├── integration.go        # Validate checkouts, integrate workers and fast-forward reviewed changes
+    │   ├── conflict.go           # Inspect merges and verify staged resolutions
     │   └── git_test.go           # Synthetic temp-repo worktree lifecycle and diff unit tests
     ├── components/               # Reusable, domain-agnostic native UI components (see DESIGN.md)
     │   ├── theme.go              # Palette (Light/Dark OKLCH), Radius/MonoFont tokens, UITheme
@@ -45,6 +61,7 @@ cove/
     │   ├── modal.go              # Centered modal dialog container
     │   └── components_test.go    # Headless unit tests for generic components
     ├── config/                   # Atomic local JSON preferences (onboarding, locale, enabled agents)
+    │   ├── flow.go               # Saved roles, team assignments, Flow tasks and run state
     │   ├── prefs.go
     │   └── prefs_test.go
     ├── i18n/                     # Embedded ARB/ICU message catalogs wired into MyGo's CLDR i18n
@@ -59,6 +76,25 @@ cove/
     └── ui/                       # Cove workspace views & state (package coveui)
         ├── app.go                # Root App state, global shortcuts, nested ui.Split layout, actions
         ├── runtime.go            # Live agent streaming, real Git worktree/diff/PR wiring, native repo picker, Hook callbacks
+        ├── remote_bridge.go      # Desktop adapter for the remote API
+        ├── flow.go               # Flow lifecycle, persistence and phase transitions
+        ├── flow_board.go         # Navigation rail, page routing and orchestration board
+        ├── flow_editor.go        # Flow and role editors
+        ├── flow_team.go          # Team assignments and role selection
+        ├── flow_chat.go          # Team drafts and review in the chat composer
+        ├── flow_mentions.go      # Team @mention suggestions and keyboard handling
+        ├── flow_card.go          # Inline coordinator and report cards
+        ├── flow_plan.go          # Plan editing and confirmation
+        ├── flow_tasks.go         # Task parsing, dependencies and worker mapping
+        ├── flow_queue.go         # Worker scheduling, concurrency and recovery
+        ├── flow_detail.go        # Run details and action confirmations
+        ├── flow_graph.go         # Task graph and navigation
+        ├── flow_console.go       # Member sessions and messages
+        ├── flow_conflict.go      # Integration conflict preview and resolution
+        ├── flow_check.go         # Local verification before the test phase
+        ├── flow_results.go       # Results, token usage and budget checks
+        ├── flow_summary.go       # Activity and acceptance summary
+        ├── flow_delivery.go      # Delivery actions and pull request body
         ├── model.go              # Domain models (Repo, Thread, Message, DiffFile, ApprovalCard) & seed data
         ├── tabs.go               # Multi-tab & 4-way split pane state (ChatTab, ChatPane, pin/color/rename/move)
         ├── sidebar.go            # Left repo/worktree sidebar, search, status filter, update pill, hook trigger
@@ -70,6 +106,15 @@ cove/
         ├── onboarding.go         # First-launch 2-step language & agent selection wizard
         ├── settings.go           # Settings page (General, Appearance, Agents, Worktrees, Notifications)
         ├── icons.go              # Pre-parsed inline SVG icon set
+        ├── flow_test.go          # Execution and integration
+        ├── flow_card_test.go     # Coordinator cards and transcripts
+        ├── flow_chat_test.go     # Composer, mentions and team shortcuts
+        ├── flow_conflict_test.go # Conflict recovery
+        ├── flow_control_test.go  # Plan edits, queue and failover
+        ├── flow_graph_test.go    # Graph interaction
+        ├── flow_regression_test.go # Cross-view, shortcut and split-pane regressions
+        ├── flow_session_test.go  # Team sessions and assignments
+        ├── flow_summary_test.go  # Usage snapshots and activity
         ├── app_test.go           # Headless ui.NewTester interaction & Light/Dark render tests
         └── update_test.go        # End-to-end hermetic in-app updater UI flow tests
 ```
@@ -172,6 +217,27 @@ Keep global keyboard shortcuts aligned across `internal/ui/app.go` and `main.go`
 | `Enter` | Submit the active chat composer or new-worktree prompt |
 | `CmdOrCtrl+Enter` | Insert a newline in the active chat composer or new-worktree prompt |
 | `Escape` | Dismiss open context menus or modals |
+
+### Flow shortcuts
+
+Keep page-specific handling in `internal/ui/app.go` aligned with the command palette and focused input handlers. While a Flow page is active, workspace shortcuts for tab selection, close, rename, split, sidebar, diff, terminal and forward navigation must leave the hidden chat workspace unchanged.
+
+| Context | Shortcut | Action |
+| :--- | :--- | :--- |
+| Command palette | `CmdOrCtrl+K` | Open the palette and choose Orchestration, Agents or Inbox |
+| Orchestration center | `CmdOrCtrl+T` / `CmdOrCtrl+N` | Open the new Flow editor. Ignore both shortcuts on other Flow pages |
+| Flow goal field | `CmdOrCtrl+Enter` | Start development. If the Flow has saved tasks, show the plan for confirmation first |
+| Role, plan, new Flow or detail page | `CmdOrCtrl+[` | Go back one level. Plan edits return to detail and new Flows return to the center |
+| Flow pages | `Escape` | Dismiss an open picker first. Otherwise go back as above or clear the center or inbox search |
+| Team mention menu | `↑` / `↓`, `Enter` / `Tab`, `Escape` | Move the selection, insert the selected mention or dismiss suggestions |
+| Team host chat | `CmdOrCtrl+Shift+Enter` | Route a nonempty draft through team review without steering an individual agent |
+| Worker message field | `Enter` / `CmdOrCtrl+Enter` | Send the message or insert a newline |
+
+### Flow check commands
+
+Only run the optional check entered by the user. Never execute planner output. `agent.RunCheck` launches the executable directly with whitespace-separated arguments, supporting single quotes, double quotes and backslash escapes. It inherits the environment and provides no shell expansion, pipelines or redirection. For Cove, use `env CGO_ENABLED=0 go test ./...` in the check field.
+
+Run the check off the UI thread in the validated, clean integration worktree with a 15-minute timeout. Record the checked HEAD on success. If it changes before testing, return to verification. An empty command goes straight to the test phase.
 
 ## Commands
 
