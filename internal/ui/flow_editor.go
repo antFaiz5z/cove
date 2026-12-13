@@ -226,9 +226,9 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 		d = cloneFlow(original)
 		if d.State != "draft" && d.State != "pending" {
 			// Copy the plan and its assignments, never progress, branch or PR identity.
-			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, CheckCommand: d.CheckCommand, CheckCommands: d.CheckCommands, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
 			for _, task := range original.Tasks {
-				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
+				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, CheckCommand: task.CheckCommand, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
 
 			}
 		}
@@ -513,6 +513,7 @@ func (a *App) submitFlow(state string) {
 	f.Parallel, f.Fallback = d.Parallel, d.Fallback
 	f.Goal = goal
 	f.CheckCommand = strings.TrimSpace(w.check.Peek())
+	f.CheckCommands = slices.Clone(d.CheckCommands)
 	f.RepoID = repo.ID
 	f.Base = d.Base
 	f.Roles = d.Roles

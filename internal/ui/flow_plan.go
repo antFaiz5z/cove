@@ -133,6 +133,9 @@ func (a *App) savePlan(f *config.Flow) bool {
 			step.Hold = "paused"
 		}
 		tasks = append(tasks, config.FlowTask{ID: row.id, Title: strings.TrimSpace(row.title.Peek()), Role: row.role, DependsOn: slices.Clone(row.deps), Step: step})
+		if j := ownerIndex(f, row.id); j >= firstTask {
+			tasks[i].CheckCommand = f.Tasks[j-firstTask].CheckCommand
+		}
 	}
 	if !validPlan(tasks) {
 		a.toast(a.t("flow.invalidPlan"))

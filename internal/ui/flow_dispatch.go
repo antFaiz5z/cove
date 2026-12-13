@@ -195,7 +195,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 			a.flow.verifyErrors = map[*config.Flow]string{}
 		}
 		if a.flow.verifyErrors[f] == "" {
-			a.flow.verifyErrors[f] = strings.TrimSpace(f.CheckCommand + "\n" + f.Error)
+			a.flow.verifyErrors[f] = strings.TrimSpace(strings.Join(flowCommands(f), "\n") + "\n" + f.Error)
 		}
 	}
 	// Only clear per-worker pause/error holds after all pre-flight checks pass.
@@ -344,7 +344,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 				a.flowFailure(f, errors.New(a.t("flow.changed")))
 				return
 			}
-			if phase == "test" && f.CheckCommand != "" && rev != f.CheckedSHA {
+			if phase == "test" && len(flowCommands(f)) > 0 && rev != f.CheckedSHA {
 				f.State, f.Phase, f.Error = "verify", "verify", a.t("flow.changed")
 				a.flowTransition(f)
 				return
@@ -430,7 +430,7 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 	for _, f := range a.flow.runs {
 		for i := range firstTask + len(f.Tasks) {
 			step := stepAt(f, i)
-			if step.ThreadID != th.ID || !step.Running {
+			if step.ThreadID != th.ID || !step.Running || a.flow.taskChecks[step] != nil {
 				continue
 			}
 			stepAt(f, i).Running = false
@@ -482,6 +482,10 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 					return
 				}
 				f.Tasks = tasks
+			}
+			if i >= firstTask && f.Tasks[i-firstTask].CheckCommand != "" {
+				a.checkTask(f, i, th)
+				return
 			}
 			recordFlow(f, "done", stepTitle(a, f, i), string(th.Provider))
 			stepAt(f, i).Done = true

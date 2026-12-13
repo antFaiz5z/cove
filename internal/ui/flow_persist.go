@@ -11,6 +11,7 @@ import (
 // cloneFlow isolates editor drafts and asynchronous preference writes from live state.
 func cloneFlow(f *config.Flow) config.Flow {
 	snapshot := *f
+	snapshot.CheckCommands = slices.Clone(f.CheckCommands)
 	snapshot.Tasks = slices.Clone(f.Tasks)
 	for i, task := range f.Tasks {
 		snapshot.Tasks[i].DependsOn = slices.Clone(task.DependsOn)
