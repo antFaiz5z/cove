@@ -382,7 +382,7 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 		color, icon = p.Warning, icons.alertCircle
 	case "failed", "conflict", "quota":
 		color, icon = p.Danger, icons.alertCircle
-	case "build", "test", "review", "fix", "plan", "split", "checking":
+	case "build", "test", "review", "fix", "plan", "split", "assist", "checking":
 		color, icon = p.Link, icons.refresh
 		spinning = stepAt(f, session).Running || (i == flowPlan && (state == "plan" || state == "split") && a.flowStatus(f) == state)
 	}
@@ -394,7 +394,7 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 	if i >= firstTask {
 		full = stepTitle(a, f, i)
 	}
-	ui.ButtonBase().Key(panel.scope+"-node-"+stepSlug(f, i)).Label(title).Tooltip(full).Style(
+	ui.ButtonBase().Key(panel.scope+"-node-"+stepSlug(f, i)).Label(title).Tooltip(full).Disabled(i >= firstTask && panel.run != f).Style(
 		s.Width(width), s.Height(nodeHeight), s.Padding(12), s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.SpaceBetween),
 		s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(func() s.Color {
 			if !panel.inline && panel.open.Get() && (panel.member.Get() == session || panel.member.Get() == i) {

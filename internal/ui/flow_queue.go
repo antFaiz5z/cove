@@ -24,7 +24,7 @@ func batchComplete(f *config.Flow) bool {
 }
 
 func editableWorker(f *config.Flow, i int) bool {
-	if f.Archived || !slices.Contains(readyWorkers(f), i) {
+	if f.Archived || f.Advice != "" || pendingHelp(f) || !slices.Contains(readyWorkers(f), i) {
 		return false
 	}
 	if f.Phase == "integrate" && f.State == "failed" {
@@ -156,6 +156,16 @@ func (a *App) workerSlots(f *config.Flow) int {
 
 func (a *App) scheduleBatch(f *config.Flow) {
 	if f.State == "cancelled" || f.Archived || a.flow.closed {
+		return
+	}
+	// Coalesce requests at a safe boundary. Do not start queued siblings
+	// while an active worker is waiting for the coordinator.
+	if pendingHelp(f) {
+		if flowRunning(f) {
+			a.flowTransition(f)
+			return
+		}
+		a.startFlow(f, "assist")
 		return
 	}
 	wave := readyWorkers(f)

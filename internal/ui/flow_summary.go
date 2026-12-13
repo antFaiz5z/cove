@@ -74,8 +74,8 @@ func (a *App) renderFlowActivity(p components.Palette, f *config.Flow, c *flowCo
 			continue
 		}
 		name := taskLabel(a, f, i)
-		if i == flowPlan && f.Phase == "split" {
-			name = a.t("flow.split")
+		if i == flowPlan && (f.Phase == "split" || f.Phase == "assist") {
+			name = a.t("flow." + f.Phase)
 		}
 		ui.Row().Key(c.scope+"-working-"+stepSlug(f, i)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			renderProviderIcon(th.Provider, 15, p)

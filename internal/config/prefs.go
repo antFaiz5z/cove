@@ -238,6 +238,7 @@ type SavedSidebar struct {
 
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
+	Teams             []SavedTeam       `json:"teams,omitempty"`
 	AgentRoles        []AgentRole       `json:"agent_roles,omitempty"`
 	FlowWorkers       int               `json:"flow_workers,omitempty"`
 	Flows             []Flow            `json:"flows,omitempty"`

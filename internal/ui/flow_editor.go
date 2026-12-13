@@ -226,13 +226,10 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 		d = *original
 		d.Tasks = slices.Clone(original.Tasks)
 		d.Workers = slices.Clone(original.Workers)
-		if original.Tester != nil {
-			tester := *original.Tester
-			d.Tester = &tester
-		}
+		d.Tester = copyTester(original.Tester)
 		if d.State != "draft" && d.State != "pending" {
 			// Copy the plan and its assignments, never progress, branch or PR identity.
-			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, CheckCommand: d.CheckCommand, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
 			for _, task := range original.Tasks {
 				d.Tasks = append(d.Tasks, config.FlowTask{ID: task.ID, Title: task.Title, Role: task.Role, DependsOn: slices.Clone(task.DependsOn)})
 			}
@@ -278,6 +275,9 @@ func (a *App) pickFlowRole(p components.Palette, key string, slot *config.AgentR
 	id := slot.ID
 	if id == "" {
 		id = slot.Provider
+	}
+	if slot.ID != "" && slot.Name != "" && !slices.Contains(a.flow.roles, *slot) {
+		id = slot.Name + " · " + modelLabelFor(Provider(slot.Provider))
 	}
 	if strings.HasPrefix(key, "reassign-") {
 		id = a.t("flow.reassign")
@@ -341,10 +341,15 @@ func (a *App) renderRolePickers(p components.Palette, roles *[4]config.AgentRole
 	}
 	var assignments []assignment
 	for i, k := range []string{"lead", "front", "back", "review"} {
-		if f != nil && len(f.Tasks) > 0 && (i == flowFront || i == flowBack) {
+		if f != nil && (len(f.Tasks) > 0 || len(f.Workers) > 0) && (i == flowFront || i == flowBack) {
 			continue
 		}
 		assignments = append(assignments, assignment{a.t("flow." + k), &roles[i], nil})
+	}
+	if f != nil && len(f.Tasks) == 0 {
+		for i, w := range f.Workers {
+			assignments = append(assignments, assignment{a.workerTitle(w), &f.Workers[i].Role, nil})
+		}
 	}
 	if f != nil && f.Tester != nil {
 		assignments = append(assignments, assignment{a.t("team.tester"), f.Tester, nil})
@@ -437,9 +442,16 @@ func (a *App) renderFlowEditor(p components.Palette) {
 	components.TextField(p, "flow-check", w.check, a.t("flow.command"))
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		flowLabel(p, a.t("flow.roles"))
+		if d.TeamName != "" {
+			agentCaption(p, d.TeamName)
+		}
 		components.SecondaryButton(p, a.t("flow.newRole"), icons.plus).Key("inline-role").OnClick(func() { a.editRole(config.AgentRole{}) })
 	})
 	components.Card(p).Style(s.Padding(16), s.Gap(10)).Children(func() { a.renderRolePickers(p, &d.Roles, d) })
+	if d.TeamInstructions != "" {
+		flowLabel(p, a.t("team.instructions"))
+		agentHintText(p, d.TeamInstructions)
+	}
 	a.renderRunOptions(p, d)
 	hint := a.t("flow.teamHint")
 	if len(d.Tasks) > 0 {
@@ -502,13 +514,9 @@ func (a *App) submitFlow(state string) {
 	f.RepoID = repo.ID
 	f.Base = d.Base
 	f.Roles = d.Roles
+	f.TeamName, f.TeamInstructions = d.TeamName, d.TeamInstructions
 	f.Workers = slices.Clone(d.Workers)
-	if d.Tester != nil {
-		tester := *d.Tester
-		f.Tester = &tester
-	} else {
-		f.Tester = nil
-	}
+	f.Tester = copyTester(d.Tester)
 	f.Tasks = d.Tasks
 	f.Source = d.Source
 	w.filter = ""
@@ -621,6 +629,9 @@ func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 
 func (a *App) renderFlowTemplates(p components.Palette) {
 	opts := []flowOption{{"parallel", a.t("flow.parallelTeam")}, {"sequence", a.t("flow.apiFirst")}}
+	for _, team := range a.flow.teams {
+		opts = append(opts, flowOption{team.ID, team.Name})
+	}
 	for _, run := range a.flow.runs {
 		if run.State == "done" || run.State == "merged" {
 			opts = append(opts, flowOption{run.ID, a.flowProjectName(run) + " · " + run.Goal})
@@ -635,6 +646,14 @@ func (a *App) renderFlowTemplates(p components.Palette) {
 		}
 		a.editFlow(nil, nil)
 		d := &a.flow.draft
+		if team := a.savedTeam(id); team != nil {
+			var draft teamDraft
+			draft.loadTeam(*team)
+			d.Roles, d.Workers, d.Tester = draft.roles, draft.workers, draft.tester
+			d.TeamName, d.TeamInstructions = draft.teamName, draft.instructions
+			bumpSig(a.sig.flowRev)
+			return
+		}
 		d.Tasks = []config.FlowTask{
 			{ID: "api", Title: a.t("flow.back"), Role: d.Roles[flowBack]},
 			{ID: "ui", Title: a.t("flow.front"), Role: d.Roles[flowFront]},

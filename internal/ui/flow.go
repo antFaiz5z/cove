@@ -42,6 +42,7 @@ type flowWorkspace struct {
 	check           *ui.Signal[string]
 	checks          map[*config.Flow]context.CancelFunc
 	verifyErrors    map[*config.Flow]string
+	teams           []config.SavedTeam
 	roles           []config.AgentRole
 	runs            []*config.Flow
 	page            string
@@ -146,10 +147,7 @@ func (a *App) savedFlows() []config.Flow {
 		snapshot := *f
 		snapshot.Tasks = slices.Clone(f.Tasks)
 		snapshot.Workers = slices.Clone(f.Workers)
-		if f.Tester != nil {
-			tester := *f.Tester
-			snapshot.Tester = &tester
-		}
+		snapshot.Tester = copyTester(f.Tester)
 		snapshot.PastThreads = slices.Clone(f.PastThreads)
 		snapshot.History = slices.Clone(f.History)
 		out = append(out, snapshot)
@@ -183,6 +181,16 @@ func (a *App) flowDiffSelected(scope string) *ui.Signal[string] {
 
 func (a *App) restoreFlows(p config.Preferences) {
 	a.flow = flowWorkspace{roles: slices.Clone(p.AgentRoles), workerCap: max(0, p.FlowWorkers)}
+	for _, team := range cloneTeams(p.Teams) {
+		if !validSavedTeam(team) || a.savedTeam(team.ID) != nil {
+			continue
+		}
+		a.bumpSeqFromID(team.ID)
+		for _, role := range teamMembers([4]config.AgentRole{0: team.Coordinator, 3: team.Reviewer}, team.Workers, team.Tester) {
+			a.bumpSeqFromID(role.ID)
+		}
+		a.flow.teams = append(a.flow.teams, team)
+	}
 	for _, r := range a.flow.roles {
 		a.bumpSeqFromID(r.ID)
 	}
@@ -255,7 +263,7 @@ func recoverIdlePhase(f *config.Flow) {
 		return
 	}
 	switch f.State {
-	case "plan", "split", "test", "review", "fix":
+	case "plan", "split", "assist", "test", "review", "fix":
 		f.Phase = f.State
 		if f.State == "test" && f.Steps[flowTest].Done {
 			f.Phase = "review"
@@ -400,6 +408,18 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i >= firstTask {
 		parts[2] = a.t("flow.reference") + "\n" + f.Goal
 	}
+	if i == flowPlan && f.Phase == "assist" {
+		parts[0] = assistanceBrief(f)
+	}
+	if f.Phase == "build" && (i == flowFront || i == flowBack || i >= firstTask) {
+		parts = append(parts, "If available, use report_progress for significant milestones. If blocked, use request_help with a specific question and stop. Never claim completion while blocked.")
+		if guidance := stepAt(f, i).Guidance; guidance != "" {
+			parts = append(parts, a.t("flow.advice")+"\n"+guidance)
+		}
+	}
+	if f.TeamInstructions != "" {
+		parts = append(parts, a.t("team.instructions")+"\n"+f.TeamInstructions)
+	}
 	if f.PreviousRound != "" {
 		parts[1] += "\n" + a.t("team.previous") + "\n" + f.PreviousRound + "\n"
 	}
@@ -520,9 +540,21 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 		a.flowTransition(f)
 		return
 	}
+	if f.Advice != "" {
+		return
+	}
+	if phase == "build" && pendingHelp(f) {
+		phase = "assist"
+	}
+	if phase == "assist" {
+		if !pendingHelp(f) {
+			return
+		}
+		f.Phase = phase
+	}
 	var jobs []int
 	switch phase {
-	case "plan", "split":
+	case "plan", "split", "assist":
 		if agent.CoordinatorMode(agent.Provider(stepRole(f, flowPlan).Provider)) == "" {
 			f.Phase = phase
 			a.flowFailure(f, errors.New(a.t("flow.unsupportedCoordinator")))
@@ -530,6 +562,10 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 		}
 		jobs = []int{flowPlan}
 	case "build":
+		// Direct launch from a chat or a saved board draft uses only its roster.
+		if len(f.Tasks) == 0 && len(f.Workers) > 0 {
+			f.Tasks = a.teamTasks(f.Workers)
+		}
 		for _, i := range readyWorkers(f) {
 			if !workerFinished(stepAt(f, i)) {
 				jobs = append(jobs, i)
@@ -743,12 +779,20 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			i := jobs[0]
 			th := a.flowThread(f, i, trees[0])
 			stepAt(f, i).Running = true
-			stepAt(f, i).Done = false
-			if !(i == flowPlan && phase == "split") {
+			if i == flowPlan {
+				f.ToolPlan = ""
+			}
+			if phase != "assist" {
+				stepAt(f, i).Done = false
+			}
+			if phase != "assist" && !(i == flowPlan && phase == "split") {
 				stepAt(f, i).ReportID = ""
 			}
 			recordFlow(f, phase, stepTitle(a, f, i), string(th.Provider))
 			msg := QueuedMessage{Text: a.flowPrompt(f, i), flowSplit: i == flowPlan && phase == "split"}
+			if phase == "assist" {
+				msg.displayGoal = a.t("flow.helpRequest") + "\n" + helpSummary(f)
+			}
 			if i == flowPlan && phase == "plan" {
 				msg.displayGoal = f.Goal
 			}
@@ -823,6 +867,15 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				a.handleTurnFailure(f, i, m)
 				return
 			}
+			if i == flowPlan && f.Phase == "assist" {
+				a.finishAssistance(f, m)
+				return
+			}
+			if f.Phase == "build" && step.Help != "" {
+				step.Hold = "paused"
+				a.scheduleWorkers(f)
+				return
+			}
 			if i == flowTest || i == flowReview {
 				// Later manual replies must not replace the report used for acceptance.
 				step.ReportID = m.ID
@@ -830,7 +883,12 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				return
 			}
 			if i == flowPlan && f.Phase == "split" {
-				tasks, err := a.parseTasks(f, m.Text)
+				text := m.Text
+				if f.ToolPlan != "" {
+					text = f.ToolPlan
+					f.ToolPlan = ""
+				}
+				tasks, err := a.parseTasks(f, text)
 				if err != nil {
 					a.flowFailure(f, err)
 					return
@@ -840,6 +898,7 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 			recordFlow(f, "done", stepTitle(a, f, i), string(th.Provider))
 			stepAt(f, i).Done = true
 			step.Previous = ""
+			step.Guidance = ""
 			switch i {
 			case flowPlan:
 				if f.Phase == "plan" {

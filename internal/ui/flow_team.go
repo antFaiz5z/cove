@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"cove/internal/components"
@@ -34,28 +35,50 @@ func (a *App) workerName(w config.TeamWorker) string {
 	return modelLabelFor(Provider(w.Role.Provider))
 }
 
+func (a *App) addWorker(d *teamDraft) {
+	if len(d.workers) >= 12 {
+		return
+	}
+	for i := 1; i <= 12; i++ {
+		id := "worker-" + strconv.Itoa(i)
+		if !slices.ContainsFunc(d.workers, func(w config.TeamWorker) bool { return w.ID == id }) {
+			d.workers = append(d.workers, config.TeamWorker{ID: id, Role: a.defaultRole()})
+			return
+		}
+	}
+}
+
+type teamFields struct {
+	name, instructions *ui.Signal[string]
+	library            func()
+	saving             *ui.Signal[bool]
+	copyName           *ui.Signal[string]
+}
+
 func (a *App) renderTeamAssignments(p components.Palette, key string, d *teamDraft, refresh func()) {
 	row := func(id, title string, role *config.AgentRole, slot int, remove func()) {
 		ui.Row().Key(key+"-"+id).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(title).Style(s.FontSize(13), s.TextColor(p.Text), s.FontWeight(components.WeightMedium), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			ui.Text(title).Tooltip(title).Style(s.Width(s.Percent(30)), s.SingleLine(true), s.MinWidth(0), s.FontSize(13), s.TextColor(p.TextSecondary))
 			if slot >= 0 && d.missing[slot] != "" {
 				ui.Text("@"+truncateRunes(d.missing[slot], 14)).Style(s.TextColor(p.Warning), s.FontSize(12))
 			}
 			if role.Provider != "" {
 				renderProviderIcon(Provider(role.Provider), 16, p)
 			}
-			a.pickFlowRole(p, key+"-role-"+id, role, func() {
-				if slot >= 0 {
-					d.missing[slot] = ""
-					if slot != testerSlot {
-						d.roles[slot] = *role
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				a.pickFlowRole(p, key+"-role-"+id, role, func() {
+					if slot >= 0 {
+						d.missing[slot] = ""
+						if slot != testerSlot {
+							d.roles[slot] = *role
+						}
 					}
-				}
-				refresh()
+					refresh()
+				})
 			})
 			if d.custom {
 				if remove != nil {
-					components.IconButton(p, a.t("team.remove")+" · "+title, icons.closeX, false).Key(key + "-remove-" + id).OnClick(remove)
+					components.IconButton(p, a.t("team.remove")+" · "+title, icons.closeX, false).Key(key + "-remove-" + id).Tooltip(a.t("team.remove") + " · " + title).OnClick(remove)
 				} else {
 					ui.Box().Style(s.Width(30))
 				}
@@ -79,10 +102,14 @@ func (a *App) renderTeamAssignments(p components.Palette, key string, d *teamDra
 		if len(d.workers) > 1 {
 			remove = func() { d.workers = slices.Delete(d.workers, i, i+1); refresh() }
 		}
-		row(w.ID, a.workerName(w), &d.workers[i].Role, slot, remove)
+		title := a.workerName(w)
+		if strings.HasPrefix(w.ID, "worker-") {
+			title = a.workerTitle(w)
+		}
+		row(w.ID, title, &d.workers[i].Role, slot, remove)
 	}
 	if d.tester != nil {
-		row("test", a.t("team.tester"), d.tester, testerSlot, nil)
+		row("test", a.t("team.tester"), d.tester, testerSlot, func() { d.tester = nil; refresh() })
 	}
 	row("review", a.t("flow.review"), &d.roles[3], 3, nil)
 }
@@ -94,10 +121,12 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 	query := ui.NewSignal("")
 	rev := ui.NewSignal(0)
 	refresh := func() { bumpSig(rev) }
+
 	var form roleForm
 	edit := func(r config.AgentRole) { form = newRoleForm(r); page.Set("edit") }
 	back := func() { page.Set("members") }
 	library := func() { page.Set("roles") }
+	fields := &teamFields{name: ui.NewSignal(d.teamName), instructions: ui.NewSignal(d.instructions), library: library, saving: ui.NewSignal(false), copyName: ui.NewSignal("")}
 	update := func(r config.AgentRole) {
 		for i, v := range d.roles {
 			if v.ID == r.ID {
@@ -120,7 +149,7 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 		rev.Get()
 		switch page.Get() {
 		case "members":
-			a.renderTeamReview(p, key, d, cancel, submit, library)
+			a.renderTeamReview(p, key, d, cancel, submit, fields)
 		case "edit":
 			title := a.t("flow.role")
 			if form.role.ID == "" {
@@ -167,7 +196,7 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 								}
 								d.workers = slices.DeleteFunc(d.workers, func(w config.TeamWorker) bool { return w.Role.ID == r.ID })
 								if len(d.workers) == 0 {
-									d.workers = []config.TeamWorker{{ID: "front"}}
+									d.workers = []config.TeamWorker{{ID: "worker-1"}}
 								}
 								a.savePreferences()
 								refresh()
@@ -186,5 +215,27 @@ func (a *App) renderTeamSetup(p components.Palette, key string, d *teamDraft, ca
 			})
 			agentCaption(p, a.t("team.libraryHint"))
 		}
+	})
+}
+
+func (a *App) renderTeamCopy(p components.Palette, key string, d *teamDraft, fields *teamFields, ready bool, refresh func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		components.TextField(p, key+"-copy-name", fields.copyName, a.t("team.name")).Label(a.t("team.name")).Style(s.Grow(1), s.MinWidth(0))
+		components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key(key + "-cancel-copy").OnClick(func() { fields.saving.Set(false) })
+		ui.Dynamic(func() {
+			value := strings.TrimSpace(fields.copyName.Get())
+			taken := a.duplicateTeamName("", value)
+			if taken {
+				agentCaption(p, a.t("team.duplicate"))
+			}
+			components.PrimaryButton(p, a.t("team.save"), icons.check).Key(key + "-commit-copy").Disabled(!ready || taken || value == "").OnClick(func() {
+				// A copy must get a fresh ID even when the draft came from the picker.
+				d.teamID, d.teamName, d.instructions = "", value, strings.TrimSpace(fields.instructions.Peek())
+				fields.name.Set(value)
+				a.saveTeam(d)
+				fields.saving.Set(false)
+				refresh()
+			})
+		})
 	})
 }

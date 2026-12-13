@@ -16,21 +16,25 @@ import (
 // The composer owns the draft. Opening a second pane must not change the
 // assignments or text of a team under review in another tab.
 type chatTeam struct {
-	threadID string
-	workers  []config.TeamWorker
-	mode     *ui.Signal[string]
-	roles    [4]config.AgentRole
+	teamName, instructions string
+	tester                 *config.AgentRole
+	threadID               string
+	workers                []config.TeamWorker
+	mode                   *ui.Signal[string]
+	roles                  [4]config.AgentRole
 }
 
 type teamDraft struct {
-	workers                       []config.TeamWorker
-	repo, base, goal              string
-	roles                         [4]config.AgentRole
-	missing                       [5]string
-	tester                        *config.AgentRole
-	missingDuty                   bool
-	source, previous, continueSHA string
-	custom                        bool
+	teamID, teamName, instructions string
+	manage                         bool
+	workers                        []config.TeamWorker
+	repo, base, goal               string
+	roles                          [4]config.AgentRole
+	missing                        [5]string
+	tester                         *config.AgentRole
+	missingDuty                    bool
+	source, previous, continueSHA  string
+	custom                         bool
 }
 
 func (a *App) chatRoles(tab *ChatTab, th *Thread) [4]config.AgentRole {
@@ -58,7 +62,7 @@ func (a *App) chatRoles(tab *ChatTab, th *Thread) [4]config.AgentRole {
 // must stay on the ordinary chat path.
 var teamHandle = regexp.MustCompile(`(?:^|[\s,，;；。:：、\p{Han}])@(\[[^\]\n]+\]|[a-zA-Z0-9_-]+|[\pL\pN_-]+)`)
 
-func (a *App) mentionedRole(name string) (config.AgentRole, bool) {
+func (a *App) mentionedRole(name string, workers []config.TeamWorker) (config.AgentRole, bool) {
 	if strings.HasPrefix(name, "[") {
 		name = strings.TrimSuffix(name[1:], "]")
 	} else {
@@ -66,6 +70,12 @@ func (a *App) mentionedRole(name string) (config.AgentRole, bool) {
 			if strings.EqualFold(name, opt.Name) || strings.EqualFold(name, string(opt.Provider)) || strings.EqualFold(name, opt.CLI) {
 				return config.AgentRole{Provider: string(opt.Provider), Model: a.DefaultModels[opt.Provider]}, true
 			}
+		}
+	}
+	// A role can have been renamed or deleted since this team was saved.
+	for _, w := range workers {
+		if w.Role.Name != "" && strings.EqualFold(w.Role.Name, name) {
+			return w.Role, true
 		}
 	}
 	var match config.AgentRole
@@ -97,7 +107,7 @@ func (a *App) assignMentions(d *teamDraft) int {
 	var assigned [5]bool
 	var unassigned []string
 	assign := func(slot int, name string) {
-		role, _ := a.mentionedRole(name)
+		role, _ := a.mentionedRole(name, d.workers)
 		if !a.canSelectAgent(Provider(role.Provider)) || assigned[slot] {
 			d.missing[slot] = name
 			role = config.AgentRole{}
@@ -123,17 +133,26 @@ func (a *App) assignMentions(d *teamDraft) int {
 			continue
 		}
 		name := d.goal[m[2]:m[3]]
-		if _, known := a.mentionedRole(name); !known {
+		if _, known := a.mentionedRole(name, d.workers); !known {
 			// A typed Chinese name and the following verb may share one token.
 			for _, sep := range []string{"负责", "負責"} {
 				if handle, verb, ok := strings.Cut(name, sep); ok {
-					if _, known := a.mentionedRole(handle); known {
+					if _, known := a.mentionedRole(handle, d.workers); known {
 						name, tail = handle, verb+tail
 						break
 					}
 				}
 			}
 		}
+		// A named worker's assignment is already confirmed. Words such as
+		// "frontend" in its brief need not refer to a legacy frontend slot.
+		role, known := a.mentionedRole(name, d.workers)
+		member := slices.ContainsFunc(d.workers, func(w config.TeamWorker) bool {
+			if w.ID == "front" || w.ID == "back" {
+				return false
+			}
+			return role.ID != "" && role.ID == w.Role.ID || role.ID == "" && role.Provider != "" && role.Provider == w.Role.Provider
+		})
 		slot := 0
 		switch teamDuty.FindString(strings.ToLower(tail)) {
 		case "前端", "フロントエンド", "프론트엔드", "frontend", "front-end":
@@ -147,7 +166,11 @@ func (a *App) assignMentions(d *teamDraft) int {
 		case "测试", "測試", "テスト", "테스트", "prueba", "pruebas", "test", "tests", "testing":
 			slot = testerSlot
 		default:
-			if role, known := a.mentionedRole(name); known {
+			if member {
+				count++
+				continue
+			}
+			if known {
 				if role.ID == "" || !slices.ContainsFunc(d.workers, func(w config.TeamWorker) bool { return w.Role.ID == role.ID }) {
 					unassigned = append(unassigned, name)
 				}
@@ -156,10 +179,19 @@ func (a *App) assignMentions(d *teamDraft) int {
 			continue
 		}
 		count++
+		if member && (slot == flowFront || slot == flowBack) {
+			continue
+		}
 		assign(slot, name)
 	}
 	// Do not consume a bare mention on a worker removed from the custom team.
-	for _, slot := range []int{1, 2, 3, 0} {
+	slots := []int{flowFront, flowBack, 3, 0}
+	if len(d.workers) > 0 {
+		// In a custom roster an unqualified mention must never replace a
+		// coordinator or reviewer. Those assignments require an explicit duty.
+		slots = []int{flowFront, flowBack}
+	}
+	for _, slot := range slots {
 		if len(d.workers) > 0 && (slot == flowFront || slot == flowBack) && !slices.ContainsFunc(d.workers, func(w config.TeamWorker) bool { return w.ID == flowSteps[slot] }) {
 			continue
 		}
@@ -199,13 +231,13 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 		}
 		d = teamDraft{roles: a.chatRoles(tab, th), goal: goal, custom: custom}
 		if th != nil {
+			d.teamName, d.instructions = th.Team.TeamName, th.Team.TeamInstructions
 			d.workers = slices.Clone(th.Team.Workers)
-			if th.Team.Tester != nil {
-				tester := *th.Team.Tester
-				d.tester = &tester
-			}
+			d.tester = copyTester(th.Team.Tester)
 		} else if custom || team.mode.Peek() == "custom" {
 			if len(team.workers) > 0 {
+				d.teamName, d.instructions = team.teamName, team.instructions
+				d.tester = copyTester(team.tester)
 				d.roles = team.roles
 				d.workers = slices.Clone(team.workers)
 			} else {
@@ -280,19 +312,31 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 					components.SegmentedOption{Key: key + "-multi", Label: a.t("team.multi")},
 					components.SegmentedOption{Key: key + "-custom", Label: a.t("team.custom")},
 				)
-				agentHintText(p, a.t("team.lockHint"))
+				if mode == "custom" {
+					if team.teamName != "" {
+						agentCaption(p, team.teamName)
+					}
+					components.GhostButton(p, a.t("team.edit"), icons.edit, p.TextSecondary, false).Key(key + "-edit").OnClick(func() { prepare(true) })
+				} else {
+					agentHintText(p, a.t("team.lockHint"))
+				}
 			} else {
 				ui.Icon(graphIcon).Style(s.FontSize(14), s.TextColor(p.TextSecondary), s.NoShrink(true))
 				flowLabel(p, a.t("team."+mode))
-				agentHintText(p, a.t("team.hint"))
+				if th.Team.TeamName != "" {
+					agentCaption(p, th.Team.TeamName)
+				} else {
+					agentHintText(p, a.t("team.hint"))
+				}
 			}
 		})
 	})
-	mentionKey := a.renderTeamMentions(p, key, team, input, area)
+	mentionKey := a.renderTeamMentions(p, key, team, th, input, area)
 	components.Modal(p, open, 602, "", func() {
 		cancel := func() { open.Set(false) }
 		submit := func(plan bool) {
 			if d.custom {
+				team.teamName, team.instructions, team.tester = d.teamName, d.instructions, copyTester(d.tester)
 				team.roles = d.roles
 				team.workers = d.workers
 				team.mode.Set("custom")
@@ -326,22 +370,72 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 	return func() bool { return prepare(false) }, mentionKey
 }
 
-func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, cancel func(), submit func(bool), library func()) {
+func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, cancel func(), submit func(bool), fields *teamFields) {
+	rev := ui.NewSignal(0)
+	refresh := func() { bumpSig(rev) }
 	title := a.t("team.review")
 	if d.custom {
 		title = a.t("team.custom")
+		if d.manage {
+			title = a.t("team.new")
+			if d.teamID != "" {
+				title = a.t("team.edit")
+			}
+		}
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 		ui.Icon(graphIcon).Style(s.FontSize(17), s.TextColor(p.Text))
 		ui.Text(title).Style(s.FontSize(16), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
-		if library != nil {
+		if fields != nil {
 			ui.Box().Style(s.Grow(1))
-			components.SecondaryButton(p, a.t("flow.roles"), icons.plus).Key(key + "-library").OnClick(library)
+			if !d.manage {
+				ui.Dynamic(func() {
+					rev.Get()
+					if len(a.flow.teams) == 0 {
+						return
+					}
+					var options []flowOption
+					for _, team := range a.flow.teams {
+						options = append(options, flowOption{team.ID, team.Name})
+					}
+					label := d.teamName
+					if label == "" {
+						label = a.t("team.saved")
+					}
+					a.flowPickerLabeled(p, key+"-saved", d.teamID, label, options, func(id string) {
+						if team := a.savedTeam(id); team != nil {
+							d.loadTeam(*team)
+							fields.name.Set(d.teamName)
+							fields.instructions.Set(d.instructions)
+							fields.saving.Set(false)
+							refresh()
+						}
+					})
+				})
+			}
+			components.GhostButton(p, a.t("flow.roles"), nil, p.TextSecondary, false).Key(key + "-library").OnClick(fields.library)
 		}
 	})
-	rev := ui.NewSignal(0)
-	refresh := func() { bumpSig(rev) }
-	ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(326)).Children(func() {
+	if fields != nil {
+		if d.manage {
+			components.TextField(p, key+"-name", fields.name, a.t("team.name")).Label(a.t("team.name"))
+		}
+		components.Divider(p)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+			flowLabel(p, a.t("agents.members"))
+			ui.Box().Style(s.Grow(1))
+			ui.Dynamic(func() {
+				rev.Get()
+				if d.tester == nil {
+					components.GhostButton(p, a.t("team.tester"), icons.plus, p.TextSecondary, false).Key(key + "-add-test").OnClick(func() { role := d.roles[0]; d.tester = &role; refresh() })
+				}
+				components.GhostButton(p, a.t("team.addWorker"), icons.plus, p.Text, false).Key(key + "-worker").Disabled(len(d.workers) >= 12).OnClick(func() { a.addWorker(d); refresh() })
+			})
+		})
+	} else if d.teamName != "" {
+		flowLabel(p, d.teamName)
+	}
+	ui.ScrollView().Key(key+"-roster").Style(s.Width(s.Fill), s.MaxHeight(306)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			if !d.custom {
 				ui.Text(truncateRunes(d.goal, 220)).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(p.TextSecondary))
@@ -388,14 +482,24 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 						agentCaption(p, label+" · "+truncateRunes(strings.SplitN(d.previous, "\n", 2)[0], 48))
 					}
 				})
+				components.Divider(p)
 			}
-			components.Divider(p)
 			ui.Dynamic(func() {
 				rev.Get()
 				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					a.renderTeamAssignments(p, key, d, refresh)
 				})
 			})
+			if fields != nil {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					var instructions *ui.TextAreaElement
+					ui.ButtonBase().Key(key+"-instructions-label").Label(a.t("team.instructions")).Style(s.AlignSelf(s.Start), s.Cursor(s.CursorText)).OnClick(func() { instructions.Focus() }).Children(func() { flowLabel(p, a.t("team.instructions")) })
+					instructions = flowTextArea(p, key+"-instructions", fields.instructions, a.t("team.instructionsHint")).Lines(2, 5)
+				})
+			} else if d.instructions != "" {
+				flowLabel(p, a.t("team.instructions"))
+				agentHintText(p, d.instructions)
+			}
 			if !d.custom {
 				ui.Text(a.t("flow.teamHint")).Style(s.Width(s.Fill), s.TextColor(p.TextSecondary), s.FontSize(12))
 			}
@@ -415,11 +519,34 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 		} else if !ready {
 			agentHintText(p, a.t("flow.agentRequired"))
 		}
+		if fields != nil && fields.saving.Get() {
+			a.renderTeamCopy(p, key, d, fields, ready, refresh)
+			return
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			components.GhostButton(p, a.t("rename.cancel"), nil, p.TextSecondary, false).Key(key + "-cancel").OnClick(cancel)
 			ui.Box().Style(s.Grow(1))
 			if d.custom {
-				components.PrimaryButton(p, a.t("team.use"), icons.check).Key(key + "-use").Disabled(!ready).OnClick(func() { submit(false) })
+				label := a.t("team.use")
+				if d.manage {
+					label = a.t("team.save")
+					name := strings.TrimSpace(fields.name.Get())
+					if name == "" {
+						ready = false
+					}
+					if a.duplicateTeamName(d.teamID, name) {
+						ready = false
+						agentCaption(p, a.t("team.duplicate"))
+					}
+				}
+				if !d.manage {
+					components.SecondaryButton(p, a.t("team.saveAs"), nil).Key(key + "-save-as").Disabled(!ready).OnClick(func() { fields.copyName.Set(""); fields.saving.Set(true) })
+				}
+				components.PrimaryButton(p, label, icons.check).Key(key + "-use").Disabled(!ready).OnClick(func() {
+					d.teamName = strings.TrimSpace(fields.name.Peek())
+					d.instructions = strings.TrimSpace(fields.instructions.Peek())
+					submit(false)
+				})
 				return
 			}
 			disabled := !ready || d.repo == "" || d.goal == ""
@@ -455,12 +582,16 @@ func (a *App) prepareContinuation(d *teamDraft) {
 }
 
 func (a *App) startChatTeam(tab *ChatTab, source *Thread, repo Repo, d teamDraft, plan bool) {
-	if source == nil {
+	team := &config.ChatTeam{TeamName: d.teamName, TeamInstructions: d.instructions, Tester: copyTester(d.tester), RepoID: d.repo, Base: d.base, Roles: d.roles, Workers: slices.Clone(d.workers)}
+	created := source == nil
+	if created {
 		// The new tab hosts the transcript only. The scheduler owns all checkouts.
 		lead := d.roles[0]
 		provider := Provider(lead.Provider)
 		source = &Thread{ID: a.nextID("th"), Title: truncateRunes(d.goal, 44), Workspace: WorkspaceQuick, Provider: provider, ModelID: lead.Model, ModelLabel: modelLabelFor(provider), Mode: a.defaultModeFor(provider), Status: StatusReady}
-		source.Team = &config.ChatTeam{Tester: d.tester, RepoID: d.repo, Base: d.base, Roles: d.roles, Workers: slices.Clone(d.workers)}
+	}
+	source.Team = team
+	if created {
 		a.Threads = append([]*Thread{source}, a.Threads...)
 		tab.ThreadID = source.ID
 		tab.clearWorktreeTarget()
@@ -468,31 +599,16 @@ func (a *App) startChatTeam(tab *ChatTab, source *Thread, repo Repo, d teamDraft
 		a.ActiveFileIdx = 0
 		a.recordNav(source.ID)
 		a.publishRemoteEvent("thread.created", map[string]string{"thread_id": source.ID})
-	} else {
-		team := *source.Team
-		team.RepoID, team.Base = d.repo, d.base
-		team.Roles = d.roles
-		team.Workers = slices.Clone(d.workers)
-		if d.tester != nil {
-			tester := *d.tester
-			team.Tester = &tester
-		} else {
-			team.Tester = nil
-		}
-		source.Team = &team
 	}
 	msg := &Message{ID: a.nextID("msg-u"), IsUser: true, Text: d.goal}
 	source.Messages = append(source.Messages, msg)
 	tab.ForceScrollBottom = true
 	f := a.newFlow(repo, d.goal, d.roles)
 	f.Workers = slices.Clone(d.workers)
-	f.Tester = d.tester
+	f.TeamName, f.TeamInstructions = d.teamName, d.instructions
+	f.Tester = copyTester(d.tester)
 	f.PreviousRound, f.ContinueSHA = d.previous, d.continueSHA
-	if !plan {
-		for _, w := range f.Workers {
-			f.Tasks = append(f.Tasks, config.FlowTask{ID: w.ID, Title: a.workerName(w), Role: w.Role})
-		}
-	}
+
 	f.Base, f.Source, f.SourceMessage = d.base, source.ID, msg.ID
 	phase := "build"
 	if plan {
@@ -514,6 +630,8 @@ func (a *App) renderTeamSubmit(p components.Palette, tab *ChatTab, th *Thread, i
 		tester = th.Team.Tester
 	} else if tab.team.mode.Peek() != "custom" {
 		workers = nil
+	} else {
+		tester = tab.team.tester
 	}
 	roles := teamMembers(a.chatRoles(tab, th), workers, tester)
 	roleSlotLabel := func(i int, role config.AgentRole) string {

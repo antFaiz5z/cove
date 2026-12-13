@@ -870,6 +870,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
 	}
+	_, _, req.FlowTools = a.flowToolOwner(th)
 	if req.Coordinator {
 		req.Mode = agent.CoordinatorMode(req.Provider)
 	}
@@ -1083,6 +1084,10 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				break
 			}
 		}
+	}
+	if ev.Kind == agent.EventFlowTool {
+		a.applyFlowTool(th, msg, ev)
+		return
 	}
 	if ev.Kind == agent.EventGoal {
 		a.applyGoalReport(th, msg, ev)

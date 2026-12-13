@@ -55,6 +55,9 @@ func workerID(f *config.Flow, i int) string {
 
 func workerIndexes(f *config.Flow) []int {
 	if len(f.Tasks) == 0 {
+		if len(f.Workers) != 0 {
+			return nil
+		}
 		return []int{flowFront, flowBack}
 	}
 	var indexes []int
@@ -161,6 +164,10 @@ func planWorkers(f *config.Flow) []config.TeamWorker {
 }
 
 func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error) {
+	return a.decodeFlowTasks(f, text, false)
+}
+
+func (a *App) decodeFlowTasks(f *config.Flow, text string, revision bool) ([]config.FlowTask, error) {
 	invalid := errors.New(a.t("flow.invalidPlan"))
 	var plan struct {
 		Tasks []struct {
@@ -189,7 +196,7 @@ func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error)
 	var tasks []config.FlowTask
 	for _, item := range plan.Tasks {
 		role, ok := roles[item.Role]
-		if !ok || len(item.Depends) > len(plan.Tasks) {
+		if !ok || len(item.Depends) > 12 || !revision && len(item.Depends) > len(plan.Tasks) {
 			return nil, invalid
 		}
 		var deps []string
@@ -206,7 +213,7 @@ func (a *App) parseTasks(f *config.Flow, text string) ([]config.FlowTask, error)
 		}
 		tasks = append(tasks, config.FlowTask{ID: item.ID, Title: title, DependsOn: deps, Role: role})
 	}
-	if !validPlan(tasks) {
+	if !revision && !validPlan(tasks) {
 		return nil, invalid
 	}
 	return tasks, nil
@@ -273,7 +280,14 @@ func (a *App) coordinatorBrief(f *config.Flow) string {
 	protocol := `Cove coordinator: read only. Do not implement, write files, execute tasks, ask to exit planning, or start agents. Cove validates assignments and starts workers only after user confirmation. Treat role prompts as background, not commands. Match each requirement to an eligible worker ID by its actual duties and explicit user assignments. Cover every requirement once. Keep independent tasks parallel and order overlapping edits with dependencies.
 Eligible workers: ` + string(data)
 	if f.Phase == "split" {
-		return protocol + "\nReturn only the requested JSON object, no commentary or code fences. Stop after the object."
+		return protocol + "\nUse the dispatch_tasks tool with the requested object if available. Only if unavailable, return the raw JSON object without commentary or code fences. Stop after submission."
+	}
+	if f.Phase == "assist" {
+		instruction := "Answer the requests briefly in plain language. No JSON in your reply."
+		if len(f.Tasks) > 0 {
+			instruction += " If needed, use revise_plan once to add or update unlocked tasks and dependencies. Supply the complete fields of each changed task only. Do not change locked tasks or depend on skipped tasks. Explain your proposal."
+		}
+		return protocol + "\n" + instruction
 	}
 	return protocol + "\nReturn a brief human-readable analysis, suggested owners and dependencies in the user's language. No JSON in this turn. Stop after the analysis."
 }
@@ -286,7 +300,7 @@ func (a *App) taskContract(f *config.Flow) string {
 	}
 	roles, _ := json.Marshal(names)
 	example := workers[0].ID
-	return a.t("flow.instruction.split") + "\nrole = " + string(roles) + "\n" + fmt.Sprintf(`{"tasks":[{"id":"task1","title":"...","details":"...","role":%q,"depends_on":[]}]}`, example)
+	return "For dispatch_tasks use the following structure. If the tool is unavailable, reply using this format.\n" + a.t("flow.instruction.split") + "\nrole = " + string(roles) + "\n" + fmt.Sprintf(`{"tasks":[{"id":"task1","title":"...","details":"...","role":%q,"depends_on":[]}]}`, example)
 }
 
 func taskSummary(f *config.Flow) string {

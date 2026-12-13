@@ -78,7 +78,7 @@ func (a *App) resolveConflict(f *config.Flow, owner int, preview *git.MergePrevi
 			th := a.flowThread(f, flowFix, target)
 			f.Steps[flowFix].Running = true
 			recordFlow(f, "fix", a.t("flow.conflict"), role.Provider)
-			prompt := strings.Join([]string{role.Prompt, f.Goal, taskSummary(f), a.t("flow.resolvePrompt"), strings.Join(names, "\n")}, "\n\n")
+			prompt := strings.Join([]string{role.Prompt, f.Goal, f.TeamInstructions, taskSummary(f), a.t("flow.resolvePrompt"), strings.Join(names, "\n")}, "\n\n")
 			a.dispatchPromptToThread(nil, th, prompt, nil, nil)
 			a.flowTransition(f)
 		})

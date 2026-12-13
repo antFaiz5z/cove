@@ -17,7 +17,7 @@ var flowLanes = []struct {
 	states []string
 }{
 	{"ready", []string{"draft", "pending", "queued"}},
-	{"planning", []string{"plan", "split", "confirm"}},
+	{"planning", []string{"plan", "split", "assist", "confirm"}},
 	{"active", []string{"build", "test", "fix", "merging", "checking", "delivering"}},
 	{"reviewing", []string{"review", "accept", "merge", "ciWait", "ciPass"}},
 	{"attention", []string{"authorize", "input", "failed", "quota", "conflict", "paused", "blocked", "revise", "ciNone", "ciFail", "ciClosed", "verify", "integrate", "checkpoint"}},
@@ -352,7 +352,7 @@ func (a *App) flowPickerLabeled(p components.Palette, key, value, display string
 		components.PressScale(0.98), components.HoverTransition,
 	).OnClick(func() { open.Set(!open.Peek()) })
 	trigger.Children(func() {
-		ui.Text(truncateRunes(label, 25)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
+		ui.Text(truncateRunes(label, 36)).Style(s.Grow(1), s.MaxWidth(244), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
 		ui.Icon(icons.chevronD).Style(
 			s.FontSize(12), s.TextColor(p.TextSecondary), s.NoShrink(true),
 			s.Rotate(func() float32 {

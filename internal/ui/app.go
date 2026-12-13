@@ -1060,6 +1060,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 	backgroundRuns := a.BackgroundRuns
 	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
+		Teams:             cloneTeams(a.flow.teams),
 		AgentRoles:        slices.Clone(a.flow.roles),
 		FlowWorkers:       a.flow.workerCap,
 		Flows:             a.savedFlows(),

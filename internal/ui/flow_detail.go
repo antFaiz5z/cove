@@ -70,6 +70,7 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow, panel *flow
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		projectName := a.flowProjectName(f)
 		ui.Text(projectName).Tooltip(projectName).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
+		ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(p.TextMuted), s.NoShrink(true))
 		ui.Text(f.Base).Tooltip(f.Base).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.TextMuted), s.SingleLine(true), s.MinWidth(0))
 		ui.Box().Style(s.Grow(1))
 		if f.Source != "" {
@@ -87,14 +88,36 @@ func (a *App) renderFlowDetail(p components.Palette, f *config.Flow, panel *flow
 		color := flowStateColor(p, state)
 		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 	})
-	ui.Box().Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(90)), s.Radius(14), s.Background(p.SurfaceMuted), s.Padding(11, 15)).Children(func() {
-		ui.Text(f.Goal).Style(s.FontSize(14), s.TextColor(p.Text))
-	})
-	a.renderFlowCardBody(p, f, panel)
-	if state == "confirm" || state == "draft" || state == "pending" || state == "paused" {
-		a.renderRunOptions(p, f)
+	goal := strings.TrimSpace(f.Goal)
+	line, _, multiline := strings.Cut(goal, "\n")
+	short := truncateRunes(line, 44)
+	if !multiline && short == line {
+		ui.Text(goal).Style(s.Width(s.Fill), s.FontSize(17), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+	} else {
+		ui.Dynamic(func() {
+			open := panel.goalOpen.Get()
+			label := a.t("goal.expand")
+			if open {
+				label = a.t("goal.collapse")
+			}
+			ui.ButtonBase().Key("detail-goal-"+f.ID).Label(label).Tooltip(label).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Radius(components.RadiusControl), s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceActive))).OnClick(func() { panel.goalOpen.Set(!open) }).Children(func() {
+				if open {
+					ui.Text(f.Goal).Style(s.Grow(1), s.MinWidth(0), s.FontSize(14), s.TextColor(p.Text))
+				} else {
+					ui.Text(short).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(17), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+				}
+				components.AnimatedChevron(icons.chevronR, panel.goalOpen, 14, p.TextSecondary)
+			})
+		})
 	}
-	if canEditAssignments(state) {
+	a.renderFlowCardBody(p, f, panel)
+	// Keep the budget picker directly accessible when it blocks the next step.
+	if state == "draft" || state == "paused" && a.budgetReached(f) {
+		a.renderRunOptions(p, f)
+	} else if a.canToggleRunOptions(f, state) {
+		ui.Show(panel.options.Get, func() { a.renderRunOptions(p, f) })
+	}
+	if canEditAssignments(state) && f.Advice == "" {
 		components.Inset(p).Style(s.Padding(12), s.Gap(7)).Children(func() { a.renderRolePickers(p, &f.Roles, f) })
 	}
 }
@@ -111,6 +134,9 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 	if state == "conflict" && f.Phase == "integrate" {
 		a.renderIntegrationConflict(p, f, scope)
 		return
+	}
+	if pendingHelp(f) {
+		agentHintText(p, a.t("flow.helpRequest")+" · "+helpSummary(f))
 	}
 	// The results view already shows the full finding alongside its report.
 	if state == "revise" && (panel.view.Get() != 2 || f.Phase == "verify") {
@@ -346,7 +372,9 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 				return
 			}
 			if !a.flowBusy(f) {
-				if pausedPlan(f) {
+				if pendingHelp(f) {
+					action("dismissAdvice", func() { a.resolveAssistance(f, false) })
+				} else if pausedPlan(f) {
 					action("editPlan", edit)
 				}
 				primaryAction("retry", func() { a.startFlow(f, f.Phase) })
@@ -391,7 +419,7 @@ func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowCo
 			ui.Row().Key("step-"+k).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 				renderProviderIcon(Provider(role.Provider), 16, p)
 				title := taskLabel(a, f, i)
-				ui.ButtonBase().Key("inspect-"+k).Label(title).Tooltip(stepTitle(a, f, i)).Style(s.MinWidth(0), s.MaxWidth(270), s.Cursor(s.CursorPointer)).OnClick(func() { panel.inspect(i) }).Children(func() {
+				ui.ButtonBase().Key("inspect-"+k).Label(title).Tooltip(stepTitle(a, f, i)).Disabled(i >= firstTask && panel.run != f).Style(s.MinWidth(0), s.MaxWidth(270), s.Cursor(s.CursorPointer)).OnClick(func() { panel.inspect(i) }).Children(func() {
 					ui.Text(title).Style(s.FontSize(13), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
 				})
 				if i >= firstTask && len(f.Tasks[i-firstTask].DependsOn) > 0 {

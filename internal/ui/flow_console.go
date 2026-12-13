@@ -21,18 +21,19 @@ type convScrollState struct {
 }
 
 type flowConsole struct {
-	zoom                             *ui.Signal[float32]
-	editing                          *ui.Signal[bool]
-	view, member, tab                *ui.Signal[int]
-	open, activity, autoFix, request *ui.Signal[bool]
-	feedback                         *ui.Signal[string]
-	inspect                          func(int)
-	inline                           bool
-	scope                            string
-	hostThreadID                     string
-	pane                             *ChatPane
-	drafts                           map[int]*ui.Signal[string]
-	convScrolls                      map[string]*convScrollState
+	run                                                 *config.Flow
+	zoom                                                *ui.Signal[float32]
+	editing                                             *ui.Signal[bool]
+	view, member, tab                                   *ui.Signal[int]
+	open, activity, autoFix, request, options, goalOpen *ui.Signal[bool]
+	feedback                                            *ui.Signal[string]
+	inspect                                             func(int)
+	inline                                              bool
+	scope                                               string
+	hostThreadID                                        string
+	pane                                                *ChatPane
+	drafts                                              map[int]*ui.Signal[string]
+	convScrolls                                         map[string]*convScrollState
 }
 
 func (c *flowConsole) scrollFor(slug string) *convScrollState {
@@ -52,9 +53,10 @@ func (c *flowConsole) scrollFor(slug string) *convScrollState {
 
 func newFlowConsole(f *config.Flow, i int) *flowConsole {
 	c := &flowConsole{
+		run:  f,
 		zoom: ui.NewSignal(float32(1)),
 		view: ui.NewSignal(0), member: ui.NewSignal(i), open: ui.NewSignal(true), tab: ui.NewSignal(0),
-		activity: ui.NewSignal(false), autoFix: ui.NewSignal(false), request: ui.NewSignal(false),
+		goalOpen: ui.NewSignal(false), options: ui.NewSignal(false), activity: ui.NewSignal(false), autoFix: ui.NewSignal(false), request: ui.NewSignal(false),
 		feedback: ui.NewSignal(f.Feedback), scope: "detail-" + f.ID, drafts: make(map[int]*ui.Signal[string]),
 	}
 	c.inspect = func(index int) { c.member.Set(index); c.open.Set(true); c.tab.Set(0) }

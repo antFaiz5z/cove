@@ -25,7 +25,7 @@ func pausedPlan(f *config.Flow) bool {
 }
 
 func (a *App) canEditPlan(f *config.Flow) bool {
-	return !f.Archived && !a.flowBusy(f) && (pausedPlan(f) || f.State == "confirm" || f.State == "draft" || f.State == "pending")
+	return !f.Archived && !pendingHelp(f) && !a.flowBusy(f) && (pausedPlan(f) || f.State == "confirm" || f.State == "draft" || f.State == "pending")
 }
 
 // Worktree names include the original task position. Keep the prepared

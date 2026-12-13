@@ -10,9 +10,24 @@ type AgentRole struct {
 	Prompt   string `json:"prompt,omitempty"`
 }
 
+// SavedTeam contains reusable assignments only. Project and execution state
+// belong to each chat and workflow separately.
+type SavedTeam struct {
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	Instructions string       `json:"instructions,omitempty"`
+	Coordinator  AgentRole    `json:"coordinator"`
+	Reviewer     AgentRole    `json:"reviewer"`
+	Tester       *AgentRole   `json:"tester,omitempty"`
+	Workers      []TeamWorker `json:"workers"`
+}
+
 // ChatTeam is the original assignment snapshot. A nil team means a single-agent
 // session, including chats saved before team selection was available.
 type ChatTeam struct {
+	TeamName         string `json:"team_name,omitempty"`
+	TeamInstructions string `json:"team_instructions,omitempty"`
+
 	Tester  *AgentRole   `json:"tester,omitempty"`
 	RepoID  string       `json:"repo_id"`
 	Base    string       `json:"base"`
@@ -26,6 +41,9 @@ type TeamWorker struct {
 }
 
 type FlowStep struct {
+	Help     string `json:"help,omitempty"`
+	Guidance string `json:"guidance,omitempty"`
+
 	ReportID string `json:"report_id,omitempty"`
 	Hold     string `json:"hold,omitempty"`
 	Problem  string `json:"problem,omitempty"`
@@ -54,6 +72,12 @@ type FlowEvent struct {
 }
 
 type Flow struct {
+	ToolPlan string `json:"tool_plan,omitempty"`
+	Advice   string `json:"advice,omitempty"`
+
+	TeamName         string `json:"team_name,omitempty"`
+	TeamInstructions string `json:"team_instructions,omitempty"`
+
 	ReviewedFiles *int         `json:"reviewed_files,omitempty"`
 	Tester        *AgentRole   `json:"tester,omitempty"`
 	PreviousRound string       `json:"previous_round,omitempty"`

@@ -26,6 +26,7 @@ type agentLibrary struct {
 }
 
 func (a *App) renderAgents(p components.Palette) {
+	editTeam := a.teamManager(p)
 	lib := &a.flow.library
 	if lib.tab == nil {
 		lib.tab = ui.NewSignal(agentsMine)
@@ -61,7 +62,7 @@ func (a *App) renderAgents(p components.Palette) {
 					ui.ScrollView().Key("agents-nav-"+strconv.Itoa(tab)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 16, 10), s.Gap(3)).Children(func() {
 						ui.Dynamic(func() {
 							a.sig.flowRev.Get()
-							a.renderAgentList(p, tab)
+							a.renderAgentList(p, tab, editTeam)
 						})
 					})
 				})
@@ -93,11 +94,15 @@ func (a *App) renderAgents(p components.Palette) {
 							})
 						case agentsTeam:
 							// Keep the editor open across assignment changes, but reset it for a different team.
-							ui.DynamicOn(func() *config.Flow { a.sig.flowRev.Get(); return a.libraryTeam() }, func(f *config.Flow) {
+							ui.DynamicOn(func() string { a.sig.flowRev.Get(); return lib.teamID }, func(_ string) {
 								editing := ui.NewSignal(false)
 								ui.Dynamic(func() {
 									a.sig.flowRev.Get()
-									ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderTeam(p, f, editing) })
+									if team := a.selectedSavedTeam(); team != nil {
+										a.renderSavedTeam(p, *team, editTeam)
+										return
+									}
+									ui.DynamicOn(a.flowStatusKey, func(_ string) { a.renderTeam(p, a.libraryTeam(), editing) })
 								})
 							})
 						}
@@ -133,7 +138,7 @@ func agentHeading(p components.Palette, title, subtitle string, provider Provide
 	})
 }
 
-func (a *App) renderAgentList(p components.Palette, tab int) {
+func (a *App) renderAgentList(p components.Palette, tab int, editTeam func(config.SavedTeam)) {
 	lib := &a.flow.library
 	section := func(text string) {
 		ui.Text(text).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Padding(12, 10, 6, 10))
@@ -182,6 +187,17 @@ func (a *App) renderAgentList(p components.Palette, tab int) {
 			item("preset-"+key, a.t("flow."+key), Provider(a.presetRole().Provider), selected.ID == key, func() { lib.roleID = key })
 		}
 	case agentsTeam:
+		components.SecondaryButton(p, a.t("team.new"), icons.plus).Key("team-new").Style(s.Width(s.Fill), s.Justify(s.Center)).OnClick(func() { editTeam(config.SavedTeam{}) })
+		saved := a.selectedSavedTeam()
+		if len(a.flow.teams) > 0 {
+			section(a.t("team.saved"))
+			for _, team := range a.flow.teams {
+				item("saved-"+team.ID, team.Name, "", saved != nil && saved.ID == team.ID, func() { lib.teamID = team.ID })
+			}
+		}
+		if len(a.flow.runs) == 0 && saved != nil {
+			return
+		}
 		if len(a.flow.runs) == 0 {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center)).Children(func() {
 				ui.Text(a.t("flow.empty")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.TextAlign(s.Center))
@@ -191,7 +207,7 @@ func (a *App) renderAgentList(p components.Palette, tab int) {
 		section(a.t("agents.byFlow"))
 		current := a.libraryTeam()
 		for _, f := range a.flow.runs {
-			item("team-"+f.ID, f.Goal, "", current == f, func() { lib.teamID = f.ID })
+			item("team-"+f.ID, f.Goal, "", saved == nil && current == f, func() { lib.teamID = f.ID })
 		}
 	}
 }
@@ -380,7 +396,7 @@ func (a *App) renderTeam(p components.Palette, f *config.Flow, editing *ui.Signa
 		components.PrimaryButton(p, a.t("agents.open"), icons.arrowRight).OnClick(func() { a.showFlow(f) })
 	})
 	components.Divider(p)
-	editable := !a.flowBusy(f) && (state == "draft" || state == "pending" || canEditAssignments(state))
+	editable := f.Advice == "" && !a.flowBusy(f) && (state == "draft" || state == "pending" || canEditAssignments(state))
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 		flowLabel(p, a.t("agents.members"))
 		color := flowStateColor(p, state)
@@ -398,7 +414,7 @@ func (a *App) renderTeam(p components.Palette, f *config.Flow, editing *ui.Signa
 	})
 	ui.Show(func() bool { return editable && editing.Get() }, func() {
 		components.Inset(p).Style(s.Padding(12), s.Gap(8)).Children(func() { a.renderRolePickers(p, &f.Roles, f) })
-	}, func() { a.renderTeamMembers(p, f) })
+	}, func() { a.renderTeamMembers(p, a.rosterPreview(f)) })
 }
 
 func (a *App) renderTeamMembers(p components.Palette, f *config.Flow) {

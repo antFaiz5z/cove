@@ -3,10 +3,12 @@ package coveui
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"cove/internal/components"
+	"cove/internal/config"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,7 +20,7 @@ type teamSuggestion struct {
 
 var mentionPrefix = regexp.MustCompile(`(?:^|[\s,，;；。:：、\p{Han}])@([\pL\pN_-]*)$`)
 
-func (a *App) teamSuggestions(query string) []teamSuggestion {
+func (a *App) teamSuggestions(query string, workers []config.TeamWorker) []teamSuggestion {
 	var items []teamSuggestion
 	query = strings.ToLower(query)
 	for _, opt := range a.selectableAgents() {
@@ -30,14 +32,25 @@ func (a *App) teamSuggestions(query string) []teamSuggestion {
 			items = append(items, teamSuggestion{"@" + name, opt.Label, opt.Provider})
 		}
 	}
+	roles := make([]config.AgentRole, 0, len(workers)+len(a.flow.roles))
+	for _, w := range workers {
+		if w.Role.Name != "" && !slices.Contains(roles, w.Role) {
+			roles = append(roles, w.Role)
+		}
+	}
 	for _, r := range a.flow.roles {
+		if !slices.ContainsFunc(workers, func(w config.TeamWorker) bool { return strings.EqualFold(w.Role.Name, r.Name) }) {
+			roles = append(roles, r)
+		}
+	}
+	for _, r := range roles {
 		if !a.canSelectAgent(Provider(r.Provider)) || !strings.Contains(strings.ToLower(r.Name), query) {
 			continue
 		}
 		// Brackets preserve a saved role's identity even for names with spaces
 		// or a name shared with a CLI.
 		handle := "@[" + r.Name + "]"
-		if role, ok := a.mentionedRole(r.Name); ok && role.ID == r.ID && teamHandle.FindString("@"+r.Name) == "@"+r.Name {
+		if role, ok := a.mentionedRole(r.Name, workers); ok && role.ID == r.ID && teamHandle.FindString("@"+r.Name) == "@"+r.Name {
 			handle = "@" + r.Name
 		}
 		items = append(items, teamSuggestion{handle, modelLabelFor(Provider(r.Provider)), Provider(r.Provider)})
@@ -45,7 +58,7 @@ func (a *App) teamSuggestions(query string) []teamSuggestion {
 	return items
 }
 
-func (a *App) renderTeamMentions(p components.Palette, key string, team *chatTeam, input *ui.Signal[string], area **ui.TextAreaElement) func(ui.TextKey) bool {
+func (a *App) renderTeamMentions(p components.Palette, key string, team *chatTeam, th *Thread, input *ui.Signal[string], area **ui.TextAreaElement) func(ui.TextKey) bool {
 	selected := ui.NewSignal(0)
 	scroll := ui.NewScrollState()
 	var previous string
@@ -85,7 +98,13 @@ func (a *App) renderTeamMentions(p components.Palette, key string, team *chatTea
 			return
 		}
 		start, end = pos-1-utf8.RuneCountInString(match[1]), pos
-		items = a.teamSuggestions(match[1])
+		var workers []config.TeamWorker
+		if th != nil && th.Team != nil {
+			workers = th.Team.Workers
+		} else if team.mode.Get() == "custom" {
+			workers = team.workers
+		}
+		items = a.teamSuggestions(match[1], workers)
 		idx := selected.Get()
 		if len(items) == 0 || idx < 0 {
 			return
