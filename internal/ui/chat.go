@@ -2198,6 +2198,9 @@ func (a *App) retryLastPrompt(pane *ChatPane, tab *ChatTab, t *Thread) {
 		return
 	}
 	a.focusPane(pane)
+	if last := t.Messages[len(t.Messages)-1]; last.outcome != "" && a.retryInterruptedStep(t) {
+		return
+	}
 	if last := t.Messages[len(t.Messages)-1]; last.handoff != nil && t.SessionID == "" && last.outcome == agent.TurnFailed && tab.pendingSwitch == nil {
 		if busy, _ := threadActiveRun(t); !busy && a.checkAgentCLI(t.Provider) {
 			for i := len(t.Messages) - 2; i >= 0; i-- {

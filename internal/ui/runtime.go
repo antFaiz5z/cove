@@ -1532,6 +1532,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
 		}
+		if msg.outcome == "" {
+			a.checkFlowCompletion(th, msg)
+		}
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil
 		}
@@ -1582,6 +1585,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				key = "reply.turnRefused"
 			}
 			status := i18n.T(locale, key)
+			if msg.lastError == "" {
+				msg.lastError = status
+			}
 			interruptedReason = status
 			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
 			a.appendAgentStatus(msg, status)

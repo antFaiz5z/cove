@@ -37,7 +37,7 @@ func TestFlowConflictRecovery(t *testing.T) {
 		return <-runner
 	}
 	finish := func(turn flowTurn) {
-		turn.emit(agent.Event{Kind: agent.EventText, Text: "done"})
+		turn.emit(agent.Event{Kind: agent.EventText, Text: "done\nCOVE_TASK_DONE"})
 		turn.emit(agent.Event{Kind: agent.EventDone})
 		tt.Frame()
 	}

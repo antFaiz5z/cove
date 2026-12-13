@@ -23,8 +23,8 @@ func findingStep(f *config.Flow) int {
 // Only strip it from the report selected by the recorded turn ID.
 func reportText(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	if parseVerdictLine(lines[len(lines)-1]) != nil {
-		lines = lines[:len(lines)-1]
+	if last := parseVerdictLine(lines[len(lines)-1]); last != nil {
+		lines = slices.DeleteFunc(lines, func(line string) bool { return slices.Equal(parseVerdictLine(line), last) })
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
@@ -113,7 +113,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 	}
 	// Keep the decision above tall graphs so it is reachable on small windows.
 	hasAdvice := state == "paused" && f.Advice != ""
-	topGate := hasAdvice || state == "integrate" || state == "checkpoint" || state == "merge"
+	topGate := hasAdvice || len(heldWorkers(f)) > 0 || state == "failed" || state == "quota" || state == "paused" || state == "integrate" || state == "checkpoint" || state == "merge"
 	if topGate {
 		components.Card(p).Key(scope+"-decision").Style(s.Padding(12, 16), s.Gap(8)).Children(func() {
 			if hasAdvice {

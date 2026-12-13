@@ -70,7 +70,7 @@ func TestFlowDeliveryDraft(t *testing.T) {
 		turn := next()
 		write(turn.req.WorktreePath, "sample-"+turn.req.ThreadID, "sample patch")
 		write(turn.req.WorktreePath, ".env", "OMIT_SYNTHETIC_VALUE")
-		finish(turn, "Implemented")
+		finish(turn, "Implemented\nCOVE_TASK_DONE")
 	}
 	a.showFlow(f)
 	tt.Frame()
@@ -114,7 +114,7 @@ func TestFlowDeliveryDraft(t *testing.T) {
 	finish(test, "Sample failure\nCOVE_TEST_FAILED api")
 	fix := next()
 	write(fix.req.WorktreePath, "repair.txt", "sample repair")
-	finish(fix, "Repair complete")
+	finish(fix, "Repair complete\nCOVE_TASK_DONE")
 	repair := draft()
 	if !strings.Contains(repair.req.Prompt, "sample repair") {
 		t.Fatal("missing repair patch")

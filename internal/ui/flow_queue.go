@@ -3,6 +3,7 @@ package coveui
 import (
 	"regexp"
 	"slices"
+	"strings"
 
 	"cove/internal/agent"
 	"cove/internal/config"
@@ -38,6 +39,25 @@ func editableWorker(f *config.Flow, i int) bool {
 		return true
 	}
 	return false
+}
+
+func heldWorkers(f *config.Flow) []int {
+	if f.Phase != "build" || f.Archived || f.Advice != "" || pendingHelp(f) {
+		return nil
+	}
+	switch f.State {
+	case "build", "failed", "paused", "quota":
+	default:
+		return nil
+	}
+	var held []int
+	for _, i := range readyWorkers(f) {
+		s := stepAt(f, i)
+		if s.Hold != "" && !workerFinished(s) && !s.Running {
+			held = append(held, i)
+		}
+	}
+	return held
 }
 
 func canSkipWorker(f *config.Flow, i int) bool {
@@ -92,6 +112,41 @@ func (a *App) stopWorker(s *config.FlowStep) {
 	}
 }
 
+// Replaying a failed worker prompt as an ordinary chat message would leave
+// the scheduler waiting, even if the retry completes successfully.
+func (a *App) retryInterruptedStep(th *Thread) bool {
+	for _, f := range a.flow.runs {
+		if f.Archived || f.State == "cancelled" {
+			continue
+		}
+		if f.Phase == "build" {
+			for _, i := range heldWorkers(f) {
+				if stepAt(f, i).ThreadID == th.ID {
+					a.resumeWorker(f, i)
+					return true
+				}
+			}
+			continue
+		}
+		if f.State != "failed" && f.State != "quota" && f.State != "paused" || f.PausedFinding {
+			continue
+		}
+		i := slices.Index(flowSteps[:], f.Phase)
+		if f.Phase == "split" || f.Phase == "assist" {
+			i = flowPlan
+		}
+		if i >= 0 && f.Steps[i].ThreadID == th.ID {
+			if a.flowBusy(f) {
+				a.toast(a.t("confirm.worktreeBusy"))
+			} else {
+				a.startFlow(f, f.Phase)
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) resumeWorker(f *config.Flow, i int) {
 	if !editableWorker(f, i) {
 		return
@@ -109,12 +164,14 @@ func (a *App) resumeWorker(f *config.Flow, i int) {
 		return
 	}
 	step.Done, step.Skipped = false, false
-	step.Hold, step.Problem = "", ""
 	f.Phase = "build"
 	if step.ThreadID == "" && a.flowCheckout(f, flowPlan).Path == "" && !flowRunning(f) {
-		a.startFlow(f, "build")
+		// Preparation normally clears every hold. A restart before the first
+		// checkout still needs the base validation, scoped to this one task.
+		a.prepareFlowTurn(f, "build", "", []int{i})
 		return
 	}
+	step.Hold, step.Problem = "", ""
 	a.scheduleWorkers(f)
 }
 
@@ -277,6 +334,37 @@ func (a *App) scheduleBatch(f *config.Flow) {
 	a.flowTransition(f)
 }
 
+// Free-form reports need a positive completion signal. A CLI can exit
+// successfully with only a service notice or a truncated response.
+func needsTaskReceipt(phase string) bool {
+	switch phase {
+	case "plan", "build", "fix", "assist":
+		return true
+	}
+	return false
+}
+
+const taskReceipt = "COVE_TASK_DONE"
+
+func (a *App) checkFlowCompletion(th *Thread, m *Message) {
+	f, i := a.runningFlowStep(th)
+	if f == nil || !needsTaskReceipt(f.Phase) || (f.Phase == "build" && stepAt(f, i).Help != "") {
+		return
+	}
+	text := strings.TrimSpace(m.Text)
+	idx := strings.LastIndexByte(text, '\n')
+	last := strings.Trim(strings.TrimSpace(text[idx+1:]), "*_`")
+	if last == taskReceipt && idx > 0 {
+		m.Text = strings.TrimSpace(text[:idx])
+		return
+	}
+	m.outcome = agent.TurnInterrupted
+	m.lastError = a.t("flow.unconfirmed")
+	if last != "" && last != taskReceipt {
+		m.lastError += "\n" + truncateRunes(last, 180)
+	}
+}
+
 var quotaStatus = regexp.MustCompile(`(?i)\b(?:http|status|error|rejected|code)[ :()=]*429\b|^429\b|\bquota\b|\brate[ _-]?limit|usage limit|额度|配额|too many requests`)
 
 func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
@@ -285,19 +373,21 @@ func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
 	// A cancelled split can end halfway through a JSON object.
 	if reason == "" && !m.flowSplit {
 		reason = m.Text
+		if reason == "" {
+			reason = a.t("reply.turnFailed")
+		}
 	}
+	s.Previous = s.ThreadID
 	state := "failed"
 
 	if m.outcome == agent.TurnCancelled || m.outcome == agent.TurnInterrupted {
 		state = "paused"
-		s.Previous = s.ThreadID
 	} else if m.lastError != "" && quotaStatus.MatchString(m.lastError) {
 		state = "quota"
 		// Only the explicitly selected provider may receive a handoff, once.
 		if f.Fallback != "" && s.Backup == "" && f.Fallback != stepRole(f, i).Provider && a.canSelectAgent(Provider(f.Fallback)) {
 			recordFlow(f, "quota", stepTitle(a, f, i), stepRole(f, i).Provider)
 			s.Backup = f.Fallback
-			s.Previous = s.ThreadID
 			if f.Phase == "build" {
 				a.scheduleWorkers(f)
 			} else {
@@ -307,6 +397,7 @@ func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
 		}
 	}
 	if f.Phase == "build" {
+		recordFlow(f, state, stepTitle(a, f, i), stepRole(f, i).Provider)
 		s.Hold, s.Problem = state, reason
 		a.scheduleWorkers(f)
 		return

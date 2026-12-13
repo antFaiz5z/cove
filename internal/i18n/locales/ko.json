@@ -268,6 +268,8 @@
   "flow.localMerge": "로컬 병합",
   "flow.requestFix": "수정 요청",
   "flow.signoff": "승인",
+  "flow.unconfirmed": "에이전트가 완료를 확인하지 않았습니다. 출력을 검토한 후 다시 시도하세요.",
+  "flow.retryAll": "중단된 모든 작업 다시 시도",
   "flow.retry": "재시도",
   "flow.pause": "일시 중지",
   "flow.cancelRun": "실행 취소",

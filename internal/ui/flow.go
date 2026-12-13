@@ -498,6 +498,9 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	if i == flowPlan {
 		parts = append(parts, a.coordinatorBrief(f))
 	}
+	if needsTaskReceipt(f.Phase) {
+		parts = append(parts, "If blocked or unfinished, explain why and omit the marker. Only when this step is complete, give a short report and end it with this exact standalone line:\n"+taskReceipt)
+	}
 	return strings.Join(parts, "\n\n")
 }
 
@@ -527,6 +530,10 @@ func (a *App) startFlow(f *config.Flow, phase string) {
 }
 
 func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
+	a.prepareFlowTurn(f, phase, approvedHead, nil)
+}
+
+func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, selected []int) {
 	if f.Archived || f.State == "cancelled" || flowRunning(f) {
 		return
 	}
@@ -571,7 +578,7 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			f.Tasks = a.teamTasks(f.Workers)
 		}
 		for _, i := range readyWorkers(f) {
-			if !workerFinished(stepAt(f, i)) {
+			if (selected == nil || slices.Contains(selected, i)) && !workerFinished(stepAt(f, i)) {
 				jobs = append(jobs, i)
 			}
 		}

@@ -19,6 +19,22 @@ var pauseIcon = mustSVG(`<svg viewBox="0 0 24 24" stroke="currentColor" stroke-w
 // The summary counts assignments, not attempts. Test and fix turns share the
 // review and owner nodes, while their individual sessions remain accessible.
 func nodeState(f *config.Flow, i int) string {
+	if f.State == "failed" || f.State == "paused" || f.State == "quota" {
+		switch f.Phase {
+		case "plan", "split", "assist":
+			if i == flowPlan {
+				return f.State
+			}
+		case "test", "review", "verify":
+			if i == flowReview || (i == flowTest && f.Phase == "test") {
+				return f.State
+			}
+		case "fix":
+			if i == flowReview || i == flowFix || i == ownerIndex(f, f.RepairOwner) {
+				return f.State
+			}
+		}
+	}
 	if i == flowPlan && stepAt(f, i).Running {
 		return f.Phase
 	}
@@ -28,9 +44,6 @@ func nodeState(f *config.Flow, i int) string {
 	if i == flowReview || i == ownerIndex(f, f.RepairOwner) {
 		if f.State == "paused" && f.PausedFinding {
 			return "paused"
-		}
-		if f.Phase == "fix" && (f.State == "paused" || f.State == "failed" || f.State == "quota") {
-			return f.State
 		}
 	}
 	if i == flowReview {

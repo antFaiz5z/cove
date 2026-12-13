@@ -12,12 +12,12 @@ import (
 )
 
 // Permissions come from the running step, never the name or prompt of a role.
-func (a *App) flowToolOwner(th *Thread) (*config.Flow, int, string) {
+func (a *App) runningFlowStep(th *Thread) (*config.Flow, int) {
 	if th == nil || th.ID == "" || a.flow.closed {
-		return nil, -1, ""
+		return nil, -1
 	}
 	for _, f := range a.flow.runs {
-		if f.Archived || f.State != f.Phase {
+		if f.Archived {
 			continue
 		}
 		for i := range firstTask + len(f.Tasks) {
@@ -25,12 +25,19 @@ func (a *App) flowToolOwner(th *Thread) (*config.Flow, int, string) {
 			if !step.Running || step.ThreadID != th.ID {
 				continue
 			}
-			if i == flowPlan && (f.Phase == "assist" || f.Phase == "split") {
-				return f, i, f.Phase
-			}
-			if f.Phase == "build" && (i == flowFront || i == flowBack || i >= firstTask) {
-				return f, i, "worker"
-			}
+			return f, i
+		}
+	}
+	return nil, -1
+}
+
+func (a *App) flowToolOwner(th *Thread) (*config.Flow, int, string) {
+	if f, i := a.runningFlowStep(th); f != nil && f.State == f.Phase {
+		if i == flowPlan && (f.Phase == "assist" || f.Phase == "split") {
+			return f, i, f.Phase
+		}
+		if f.Phase == "build" && (i == flowFront || i == flowBack || i >= firstTask) {
+			return f, i, "worker"
 		}
 	}
 	return nil, -1, ""
@@ -191,8 +198,14 @@ func (a *App) resolveAssistance(f *config.Flow, accept bool) {
 		}
 		f.Tasks = tasks
 	}
+	// Applying advice only releases the workers that requested it. Other
+	// interrupted tasks must still wait for their own retry decision.
+	var selected []int
 	for _, i := range workerIndexes(f) {
 		step := stepAt(f, i)
+		if step.Help != "" || step.Hold == "" {
+			selected = append(selected, i)
+		}
 		if step.Help == "" {
 			continue
 		}
@@ -209,5 +222,5 @@ func (a *App) resolveAssistance(f *config.Flow, accept bool) {
 		return
 	}
 	recordFlow(f, "applyAdvice", "", "")
-	a.startFlow(f, "build")
+	a.prepareFlowTurn(f, "build", "", selected)
 }

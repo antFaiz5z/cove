@@ -73,7 +73,7 @@ func checkCoordinatorDispatch(t *testing.T, provider string) {
 		step.emit(agent.Event{Kind: agent.EventDone})
 		tt.Frame()
 	}
-	turn(true, "Analysis only")
+	turn(true, "Analysis only\nCOVE_TASK_DONE")
 	// A restored thread may carry the provider's previous writable preference.
 	a.threadByID(f.Steps[flowPlan].ThreadID).Mode = agent.PermissionMode("bypass")
 	turn(true, `{"tasks":[{"id":"ui","role":"front","title":"Sample UI"},{"id":"api","role":"back","title":"Sample API"}]}`)
@@ -85,8 +85,8 @@ func checkCoordinatorDispatch(t *testing.T, provider string) {
 	if err := tt.Click(a.t("flow.approve")); err != nil {
 		t.Fatal(err)
 	}
-	turn(false, "First result")
-	turn(false, "Second result")
+	turn(false, "First result\nCOVE_TASK_DONE")
+	turn(false, "Second result\nCOVE_TASK_DONE")
 }
 
 func TestFlowExecution(t *testing.T) {
@@ -125,7 +125,7 @@ func TestFlowExecution(t *testing.T) {
 		uiTest.Frame()
 	}
 	plan := next()
-	finish(plan, "sample constraints")
+	finish(plan, "sample constraints\nCOVE_TASK_DONE")
 	if f.Phase != "split" {
 		t.Fatalf("missing breakdown: %s", f.Phase)
 	}
@@ -155,7 +155,7 @@ func TestFlowExecution(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(turn.req.WorktreePath, []string{"one", "two"}[i]), []byte("sample"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		finish(turn, "worker output")
+		finish(turn, "worker output\nCOVE_TASK_DONE")
 		if i == 0 && f.State != "build" {
 			t.Fatal("advanced before both workers finished")
 		}
@@ -183,7 +183,7 @@ func TestFlowExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	finish(dependent, "worker output")
+	finish(dependent, "worker output\nCOVE_TASK_DONE")
 	a.integrateFlow(f)
 	test := next()
 	if f.CheckedSHA == "" || f.CheckedSHA != f.Reviewed {
@@ -202,7 +202,7 @@ func TestFlowExecution(t *testing.T) {
 	if fix.req.WorktreePath != plan.req.WorktreePath || !strings.Contains(fix.req.Prompt, "broken test") {
 		t.Fatal("lost repair context")
 	}
-	finish(fix, "correction")
+	finish(fix, "correction\nCOVE_TASK_DONE")
 	if f.State != "checkpoint" {
 		t.Fatal("missing repair checkpoint", f.State)
 	}
@@ -231,13 +231,35 @@ func TestFlowExecution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(secondFix.req.WorktreePath, "check"), []byte("example"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	finish(secondFix, "Added check")
+	finish(secondFix, "Added check\nCOVE_TASK_DONE")
 	finish(next(), "tests passed\nCOVE_PASS")
 	review = next()
 	if !strings.Contains(runSyntheticGit(t, review.req.WorktreePath, "ls-tree", "--name-only", "HEAD"), "check") {
 		t.Fatal("uncommitted review")
 	}
-	finish(review, "Review notes\nCOVE_PASS")
+	report, head := f.Steps[flowTest].ReportID, f.Reviewed
+	review.emit(agent.Event{Kind: agent.EventError, Err: "Sample connection lost", Outcome: agent.TurnFailed})
+	review.emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnFailed})
+	uiTest.Frame()
+	if f.State != "failed" || f.Phase != "review" || !uiTest.HasText("Sample connection lost") {
+		t.Fatal("lost review failure")
+	}
+	for _, key := range []string{"flow.requestFix", "rename.cancel"} {
+		if err := uiTest.Click(a.t(key)); err != nil {
+			t.Fatal(err)
+		}
+		if len(runner) > 0 || f.State != "failed" || f.Reviewed != head {
+			t.Fatal("opening repair options dispatched a task or changed the reviewed revision")
+		}
+	}
+	if err := uiTest.Click(a.t("flow.retry")); err != nil {
+		t.Fatal(err)
+	}
+	retried := next()
+	if retried.req.ThreadID != review.req.ThreadID || f.Steps[flowTest].ReportID != report || f.Reviewed != head || len(runner) > 0 {
+		t.Fatal("review retry repeated prior steps")
+	}
+	finish(retried, "Review notes\nCOVE_PASS")
 	if f.State != "accept" {
 		t.Fatal("did not await human acceptance", f.State)
 	}

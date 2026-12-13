@@ -90,7 +90,7 @@ func TestFlowQueueAndFailover(t *testing.T) {
 		return <-runner
 	}
 	finish := func(turn flowTurn) {
-		turn.emit(agent.Event{Kind: agent.EventText, Text: "sample output"})
+		turn.emit(agent.Event{Kind: agent.EventText, Text: "sample output\nCOVE_TASK_DONE"})
 		turn.emit(agent.Event{Kind: agent.EventDone})
 		tt.Frame()
 	}
@@ -224,7 +224,7 @@ func TestFlowResumeSavedCheckout(t *testing.T) {
 	a.startFlow(f, "build")
 	frameUntil(t, tt, "first task", func() bool { return len(runner) > 0 })
 	turn := <-runner
-	turn.emit(agent.Event{Kind: agent.EventText, Text: "completed first"})
+	turn.emit(agent.Event{Kind: agent.EventText, Text: "completed first\nCOVE_TASK_DONE"})
 	turn.emit(agent.Event{Kind: agent.EventDone})
 	frameUntil(t, tt, "second task", func() bool { return len(runner) > 0 })
 	pending := <-runner
@@ -268,6 +268,7 @@ func TestFlowResumeSavedCheckout(t *testing.T) {
 	if data, err := os.ReadFile(file); err != nil || string(data) != "saved" {
 		t.Fatal("lost uncommitted change")
 	}
+	resumed.emit(agent.Event{Kind: agent.EventText, Text: "Recovered\nCOVE_TASK_DONE"})
 	resumed.emit(agent.Event{Kind: agent.EventDone})
 	view.Frame()
 	if saved.State != "integrate" || len(runner) != 0 {
@@ -640,12 +641,14 @@ func TestFlowGlobalSlots(t *testing.T) {
 	if next.State != "build" || flowRunning(next) || !flowRunning(first) {
 		t.Fatal("exceeded shared slot limit")
 	}
+	turn.emit(agent.Event{Kind: agent.EventText, Text: "Completed\nCOVE_TASK_DONE"})
 	turn.emit(agent.Event{Kind: agent.EventDone})
 	frameUntil(t, tt, "second turn", func() bool { return len(runner) > 0 })
 	second := <-runner
 	if first.State != "integrate" || second.req.ThreadID != next.Tasks[0].Step.ThreadID {
 		t.Fatal("wrong handoff")
 	}
+	second.emit(agent.Event{Kind: agent.EventText, Text: "Completed\nCOVE_TASK_DONE"})
 	second.emit(agent.Event{Kind: agent.EventDone})
 	tt.Frame()
 	a.savePreferences()

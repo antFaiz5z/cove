@@ -54,7 +54,7 @@ func TestFlowToolCollaboration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	finish(next(""), "Sample analysis")
+	finish(next(""), "Sample analysis\nCOVE_TASK_DONE")
 	split := next("split")
 	tool(split, "dispatch_tasks", `{"tasks":[{"id":"docs","title":"Write docs","role":"worker-1"},{"id":"index","title":"Index","role":"worker-1","depends_on":["docs"]}]}`)
 	finish(split, "Submitted")
@@ -74,7 +74,7 @@ func TestFlowToolCollaboration(t *testing.T) {
 		t.Fatal("lost blocker")
 	}
 	tool(lead, "revise_plan", `{"tasks":[{"id":"examples","title":"Add examples","role":"worker-1","depends_on":["docs"]},{"id":"index","title":"Index","role":"worker-1","depends_on":["examples"]}]}`)
-	finish(lead, "Use plain text")
+	finish(lead, "Use plain text\nCOVE_TASK_DONE")
 	if f.State != "paused" || len(f.Tasks) != 2 || len(runner) > 0 || !tt.HasText("Use plain text") {
 		t.Fatal("unexpected proposal state", f.State, f.Error)
 	}
@@ -102,7 +102,7 @@ func TestFlowToolCollaboration(t *testing.T) {
 	if resumed.req.WorktreePath != work.req.WorktreePath || !strings.Contains(resumed.req.Prompt, "Use plain text") || len(f.Tasks) != 3 || f.Tasks[1].DependsOn[0] != "examples" {
 		t.Fatal("lost work or revision")
 	}
-	finish(resumed, "Completed")
+	finish(resumed, "Completed\nCOVE_TASK_DONE")
 	if f.State != "integrate" || len(runner) != 0 {
 		t.Fatal("bypassed batch", f.State)
 	}

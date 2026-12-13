@@ -235,13 +235,13 @@ func TestSavedTeamDispatch(t *testing.T) {
 		step.emit(agent.Event{Kind: agent.EventDone})
 		tt.Frame()
 	}
-	turn(true, "Sample analysis")
+	turn(true, "Sample analysis\nCOVE_TASK_DONE")
 	turn(true, `{"tasks":[{"id":"docs","title":"Write docs","role":"worker-1"}]}`)
 	if f.State != "confirm" || len(runner) > 0 {
 		t.Fatal("missing approval", f.State)
 	}
 	click(a.t("flow.approve"))
-	turn(false, "Sample results")
+	turn(false, "Sample results\nCOVE_TASK_DONE")
 	f.RepairOwner = "docs"
 	for _, i := range []int{flowTest, flowReview, flowFix} {
 		if prompt := a.flowPrompt(f, i); !strings.Contains(prompt, team.Instructions) || strings.Contains(prompt, "New checklist") {
@@ -335,7 +335,7 @@ func TestSavedTeamDirectStart(t *testing.T) {
 	if len(f.Tasks) != 1 || turn.req.Coordinator || turn.req.Provider != "codex" || !strings.Contains(turn.req.Prompt, team.Instructions) {
 		t.Fatal("wrong dispatch")
 	}
-	turn.emit(agent.Event{Kind: agent.EventText, Text: "Example output"})
+	turn.emit(agent.Event{Kind: agent.EventText, Text: "Example output\nCOVE_TASK_DONE"})
 	turn.emit(agent.Event{Kind: agent.EventDone})
 	tt.Frame()
 	if f.State != "integrate" || len(runner) > 0 {

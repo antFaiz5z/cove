@@ -323,7 +323,7 @@ func parseVerdictLine(line string) []string {
 	cleaned = strings.Trim(cleaned, "`*_ \t")
 	cleaned = strings.TrimRight(cleaned, ".!。！")
 	fields := strings.Fields(cleaned)
-	if len(fields) == 0 || len(fields) > 2 {
+	if len(fields) == 0 {
 		return nil
 	}
 	for i := range fields {
@@ -346,7 +346,7 @@ func (a *App) finishQuality(f *config.Flow, i int, text string) {
 	last := parseVerdictLine(lines[len(lines)-1])
 	// Reject ambiguous replies that emit an earlier standalone verdict line.
 	for _, line := range lines[:len(lines)-1] {
-		if parseVerdictLine(line) != nil {
+		if prev := parseVerdictLine(line); prev != nil && !(prev[0] == fail && slices.Equal(prev, last)) {
 			last = nil
 			break
 		}
@@ -362,7 +362,18 @@ func (a *App) finishQuality(f *config.Flow, i int, text string) {
 		}
 		return
 	}
-	if len(last) > 0 && len(last) <= 2 && last[0] == fail {
+	if len(last) > 2 && last[0] == fail {
+		// Several implicated workers require a human choice, never an automatic fix.
+		for _, id := range last[1:] {
+			if !repairable(f, id) {
+				a.flowFailure(f, errors.New(a.t("flow.invalidVerdict")))
+				return
+			}
+		}
+		a.requestRepair(f, "")
+		return
+	}
+	if len(last) > 0 && last[0] == fail {
 		owner := ""
 		if len(last) == 2 {
 			owner = last[1]

@@ -116,7 +116,7 @@ func TestChatTeam(t *testing.T) {
 				turn.emit(agent.Event{Kind: agent.EventDone})
 				tt.Frame()
 			}
-			finish(next(), "sample analysis")
+			finish(next(), "sample analysis\nCOVE_TASK_DONE")
 			finish(next(), `{"tasks":[{"id":"ui","role":"front","title":"Search page"},{"id":"api","role":"back","title":"Search endpoint"}]}`)
 			tt.Frame()
 			shot("plan")
@@ -142,8 +142,8 @@ func TestChatTeam(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			finish(one, "sample result")
-			finish(two, "second result")
+			finish(one, "sample result\nCOVE_TASK_DONE")
+			finish(two, "second result\nCOVE_TASK_DONE")
 			if f.State != "integrate" || a.flow.page != "" {
 				t.Fatal("expected integration gate in chat", f.State)
 			}
@@ -349,7 +349,7 @@ func TestNewChatTeam(t *testing.T) {
 	}
 	for range 2 {
 		turn := <-runner
-		turn.emit(agent.Event{Kind: agent.EventText, Text: "example change"})
+		turn.emit(agent.Event{Kind: agent.EventText, Text: "example change\nCOVE_TASK_DONE"})
 		turn.emit(agent.Event{Kind: agent.EventDone})
 		tt.Frame()
 	}

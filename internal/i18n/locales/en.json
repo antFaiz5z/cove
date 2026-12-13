@@ -268,6 +268,8 @@
   "flow.localMerge": "Merge locally",
   "flow.requestFix": "Request changes",
   "flow.signoff": "Accept",
+  "flow.unconfirmed": "The agent did not confirm completion. Check the output before retrying.",
+  "flow.retryAll": "Retry all interrupted tasks",
   "flow.retry": "Retry",
   "flow.pause": "Pause",
   "flow.cancelRun": "Cancel run",
