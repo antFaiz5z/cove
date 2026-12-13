@@ -1306,3 +1306,56 @@ func TestAsyncQuestionTimeline(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryAfterRunnerStartFailure(t *testing.T) {
+	startErr := errors.New("synthetic launch failure")
+	done := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(done) })
+	attempts := 0
+	runner := &fakeRunner{onStart: func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, startErr
+		}
+		emit(agent.Event{Kind: agent.EventPlan, PlanSteps: []agent.PlanStep{
+			{Title: "Prepare", Status: "done"},
+			{Title: "Verify", Status: "pending"},
+		}})
+		return agent.NewRunHandle(finish, done), nil
+	}}
+	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	defer finish()
+	thread, err := engine.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := SendMessageInput{Text: "Run sample plan"}
+	if _, err := engine.SendMessage(t.Context(), thread.ID, input); !errors.Is(err, startErr) {
+		t.Fatalf("first launch returned %v, want %v", err, startErr)
+	}
+	failed, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != "ready" || len(failed.Messages) != 2 || failed.Messages[1].IsStreaming || !strings.Contains(failed.Messages[1].Text, startErr.Error()) {
+		t.Fatalf("failed launch left status %q, messages %+v", failed.Status, failed.Messages)
+	}
+	if _, err := engine.SendMessage(t.Context(), thread.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := engine.ThreadByID(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || retry.Status != "running" || len(retry.Messages) != 4 || len(retry.QueuedMessages) != 0 {
+		t.Fatalf("retry did not start a new turn: attempts=%d thread=%+v", attempts, retry)
+	}
+	steps := retry.Messages[3].PlanSteps
+	if len(steps) != 2 || steps[0].Title != "Prepare" || steps[1].Title != "Verify" || steps[1].Status != "pending" {
+		t.Fatalf("unexpected retry plan: %+v", steps)
+	}
+}
