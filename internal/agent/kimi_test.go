@@ -205,6 +205,31 @@ display_name = "Kimi K3 (Together AI)"
 	}
 }
 
+func TestKimiModelsWithoutACPHaveNoEffortTiers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("KIMI_CODE_HOME", home)
+	config := `default_model = "fixture-default"
+[models.fixture-alias]
+display_name = "Fixture"
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	models, err := fetchKimiModels(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) < 3 || models[1].ID != "fixture-default" || models[2].ID != "fixture-alias" {
+		t.Fatalf("expected configured models after the CLI default, got %+v", models)
+	}
+	for _, model := range models {
+		if len(model.Efforts) != 0 || model.DefaultEffort != "" {
+			t.Errorf("%q has unadvertised effort tiers %+v (default %q)", model.ID, model.Efforts, model.DefaultEffort)
+		}
+	}
+}
+
 func TestKimiAuthStatus(t *testing.T) {
 	home := t.TempDir()
 	env := map[string]string{}

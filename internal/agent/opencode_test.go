@@ -425,3 +425,54 @@ func TestOpenCodeACPToolParamsAndOutput(t *testing.T) {
 		t.Fatalf("expected combined stdout+stderr in ToolDetail, got %q", failEnd.ToolDetail)
 	}
 }
+
+func TestOpenCodeExplicitVariantsOverrideGuessedEfforts(t *testing.T) {
+	for _, raw := range []string{
+		"demo/think\ndemo/think#low\ndemo/think#high",
+		"demo/think#low\ndemo/think\ndemo/think#high",
+	} {
+		models := ParseOpenCodeModels(raw)
+		if len(models) != 1 || len(models[0].Efforts) != 2 ||
+			models[0].Efforts[0].ModelID != "demo/think#low" || models[0].Efforts[1].ModelID != "demo/think#high" {
+			t.Errorf("explicit variants for %q: %+v", raw, models)
+		}
+	}
+}
+
+func TestOpenCodeEffortAfterModelSwitch(t *testing.T) {
+	for _, tc := range []struct{ effort, want string }{
+		{"medium", ""},
+		{"high", "high"},
+	} {
+		t.Run(tc.effort, func(t *testing.T) {
+			session := acpSessionResult{SessionID: "session-example", ConfigOptions: []acpConfigOptionEntry{
+				{ID: "model", Category: "model"},
+				{ID: "effort", Category: "thought_level", Options: []acpConfigSelectOption{{Value: "medium"}}},
+			}}
+			var switched bool
+			var applied string
+			call := func(_ context.Context, method string, raw any) (acpMessage, error) {
+				params := raw.(map[string]any)
+				if method != "session/set_config_option" {
+					t.Fatalf("unexpected RPC %q", method)
+				}
+				switch params["configId"] {
+				case "model":
+					switched = params["value"] == "demo/think"
+					return acpMessage{Result: []byte(`{"configOptions":[{"id":"effort","category":"thought_level","type":"select","currentValue":"default","options":[{"value":"low"},{"value":"high"},{"value":"default"}]}]}`)}, nil
+				case "effort":
+					applied = params["value"].(string)
+				default:
+					t.Fatalf("unexpected config: %v", params)
+				}
+				return acpMessage{}, nil
+			}
+			err := configureACPSession(t.Context(), call, &session, "opencode", "", RunRequest{
+				Provider: ProviderOpenCode, Model: "demo/think", Effort: tc.effort,
+			})
+			if err != nil || !switched || applied != tc.want {
+				t.Fatalf("switched=%v effort=%q want %q, error=%v", switched, applied, tc.want, err)
+			}
+		})
+	}
+}

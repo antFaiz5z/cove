@@ -720,6 +720,17 @@ func startCodexAppServerWithArgs(
 			}
 		}
 		handleNotification := func(method string, rawParams json.RawMessage) {
+			// The transport also broadcasts child turns. Their output and
+			// completion belong to the worker, never to the active parent turn.
+			var scope struct{ ThreadID string }
+			if json.Unmarshal(rawParams, &scope) == nil && scope.ThreadID != "" {
+				stateMu.Lock()
+				sid := threadID
+				stateMu.Unlock()
+				if sid != "" && scope.ThreadID != sid {
+					return
+				}
+			}
 			switch method {
 			case "thread/goal/updated", "thread/goal/cleared":
 				updateGoal(method, rawParams, nil)

@@ -336,6 +336,12 @@ func TestDroidSettingsModelsAndAuth(t *testing.T) {
 		t.Fatalf("parsed[3] = %+v", parsed[3])
 	}
 
+	for _, model := range parsed {
+		if len(model.Efforts) != 0 || model.DefaultEffort != "" {
+			t.Errorf("settings-only model has unadvertised reasoning efforts: %+v", model)
+		}
+	}
+
 	// FetchDroidModels reads $FACTORY_HOME/settings.json and merges Default (CLI).
 	t.Setenv("FACTORY_HOME", factoryDir)
 	t.Setenv("PATH", t.TempDir())

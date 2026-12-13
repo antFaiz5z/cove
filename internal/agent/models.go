@@ -185,9 +185,10 @@ func DefaultModels(p Provider) []ModelChoice {
 	case ProviderMiMoCode:
 		return []ModelChoice{{Label: "Default (CLI)", IconKind: "mimocode"}}
 	case ProviderKimi:
+		// Only the ACP probe advertises effort tiers for Kimi models.
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "kimi"},
-			{ID: "kimi-for-coding", Label: "Kimi for Coding", IconKind: "kimi", Efforts: standardEfforts(false)},
+			{ID: "kimi-for-coding", Label: "Kimi for Coding", IconKind: "kimi"},
 		}
 	case ProviderDSH:
 		return []ModelChoice{
@@ -831,7 +832,6 @@ func parseCLIModels(raw, icon string, defaultEfforts []EffortOption) []ModelChoi
 				ID:       id,
 				Label:    id,
 				IconKind: inferIconKindWithFallback(id, id, icon),
-				Efforts:  slices.Clone(defaultEfforts),
 			}
 			order = append(order, id)
 		}
@@ -840,6 +840,10 @@ func parseCLIModels(raw, icon string, defaultEfforts []EffortOption) []ModelChoi
 	out := make([]ModelChoice, 0, len(order))
 	for _, key := range order {
 		g := groups[key]
+		// A bare model may precede its #variants in the CLI output.
+		if len(g.Efforts) == 0 {
+			g.Efforts = slices.Clone(defaultEfforts)
+		}
 		if len(g.Efforts) > 1 {
 			sort.SliceStable(g.Efforts, func(i, j int) bool {
 				return effortRank(g.Efforts[i].Level) < effortRank(g.Efforts[j].Level)
@@ -1157,7 +1161,6 @@ func ParseKimiConfigModels(raw []byte) []ModelChoice {
 			ID:       id,
 			Label:    lbl,
 			IconKind: inferIconKindWithFallback(id, lbl, "kimi"),
-			Efforts:  standardEfforts(false),
 		})
 	}
 	return out
@@ -1356,6 +1359,7 @@ func fetchDroidModels(ctx context.Context, bin, workDir string) ([]ModelChoice, 
 
 // ParseDroidSettingsModels extracts the configured default `model` and any BYOK
 // `customModels` entries from Factory Droid's `settings.json` / `settings.local.json`.
+// Only the CLI catalog or ACP can confirm which reasoning efforts a model supports.
 func ParseDroidSettingsModels(raw []byte) []ModelChoice {
 	if len(raw) == 0 {
 		return nil
@@ -1390,7 +1394,6 @@ func ParseDroidSettingsModels(raw []byte) []ModelChoice {
 			ID:       id,
 			Label:    label,
 			IconKind: icon,
-			Efforts:  standardEfforts(false),
 		})
 	}
 	if m := strings.TrimSpace(doc.Model); m != "" {

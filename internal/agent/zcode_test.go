@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +174,54 @@ func TestZCodeAppServerTurnStreamingToolsAndApproval(t *testing.T) {
 	}
 	if hooks[5].ToolError || hooks[5].ToolMeta != "denied" || !strings.Contains(hooks[5].ToolDetail, "Synthetic denial") {
 		t.Errorf("blocked hook lost its denial: %+v", hooks[5])
+	}
+}
+
+func TestZCodeAppServerReasoningLevel(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "reasoning")
+	for _, tc := range []struct {
+		name, sessionID, model, effort, want string
+	}{
+		{"provider default", "", "demo::alpha", "", "demo/alpha=high"},
+		{"resume current", "sess_existing", "ALPHA", "", "demo/alpha=low"},
+		{"explicit effort", "sess_existing", "demo/alpha", "high", "demo/alpha=high"},
+		{"other provider", "sess_existing", "other::alpha", "low", "other/alpha=enabled"},
+		{"levels without default", "sess_existing", "demo::beta", "", "demo/beta=max"},
+		{"no metadata", "", "demo::plain", "", "demo/plain="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reply strings.Builder
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			h, err := startZCodeAppServerWithArgs(ctx, exe, []string{"-test.run=^TestHelperZCodeServer$"}, RunRequest{
+				Provider:     ProviderZCode,
+				WorktreePath: t.TempDir(),
+				Prompt:       "Check settings",
+				SessionID:    tc.sessionID,
+				Model:        tc.model,
+				Effort:       tc.effort,
+			}, func(ev Event) {
+				switch ev.Kind {
+				case EventText:
+					reply.WriteString(ev.Text)
+				case EventError:
+					t.Errorf("turn failed: %s", ev.Err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-h.Done()
+			if got := reply.String(); got != tc.want {
+				t.Fatalf("model selection = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1098,6 +1147,59 @@ func TestZCodeAppServerStrictV018Schema(t *testing.T) {
 	}
 }
 
+func TestZCodeSubagentTurns(t *testing.T) {
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	for _, scenario := range []string{"parallel", "merged", "child_failure", "cancel_wait", "server_cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("COVE_TEST_ZCODE_SCENARIO", scenario)
+			events := make(chan Event, 32)
+			req := RunRequest{Provider: ProviderZCode, WorktreePath: t.TempDir(), Prompt: "Mock request"}
+			h, err := startZCodeAppServerWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestHelperZCodeServer$"}, req, func(e Event) { events <- e })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Cancel()
+			timeout := time.After(5 * time.Second)
+			var reply string
+			completed := 0
+			for {
+				select {
+				case e := <-events:
+					switch e.Kind {
+					case EventText:
+						reply += e.Text
+						if scenario == "cancel_wait" {
+							h.Cancel()
+						}
+					case EventTurnCompleted:
+						completed++
+						if !strings.HasSuffix(reply, "final") {
+							t.Fatalf("completed before parent summary, reply %q", reply)
+						}
+					case EventError:
+						t.Fatal(e.Err)
+					case EventDone:
+						if scenario == "cancel_wait" || scenario == "server_cancel" {
+							if e.Outcome != TurnCancelled || completed != 0 {
+								t.Fatalf("cancel outcome %q, completions %d", e.Outcome, completed)
+							}
+						} else if completed != 1 || e.Outcome != "" {
+							t.Fatalf("outcome %q, completions %d", e.Outcome, completed)
+						}
+						if scenario == "parallel" && reply != "waiting\n\nfirst result\n\nfinal" {
+							t.Fatalf("unexpected combined reply %q", reply)
+						}
+						return
+					}
+				case <-timeout:
+					t.Fatal("parent did not settle")
+				}
+			}
+		})
+	}
+}
+
 // TestHelperZCodeServer is a synthetic subprocess implementing ZCode's
 // `app-server --stdio` NDJSON protocol for hermetic tests.
 func TestHelperZCodeServer(t *testing.T) {
@@ -1117,6 +1219,7 @@ func TestHelperZCodeServer(t *testing.T) {
 		sessionID        = "sess_zcode_001"
 		selectedProvider string
 		selectedModel    string
+		setModel         map[string]any
 		selectedMode     string
 		legacySub        bool
 		createdMCPNames  []string
@@ -1146,6 +1249,49 @@ func TestHelperZCodeServer(t *testing.T) {
 		method, _ := raw["method"].(string)
 		id := raw["id"]
 		params, _ := raw["params"].(map[string]any)
+
+		if scenario == "reasoning" {
+			switch method {
+			case "session/create", "session/resume":
+				current := `{"providerId":"demo","modelId":"plain"}`
+				if method == "session/resume" {
+					current = `{"providerId":"demo","modelId":"alpha","options":{"reasoningLevel":"low"}}`
+				}
+				writeObj(map[string]any{"id": id, "result": json.RawMessage(`{
+					"session":{"sessionId":"sess_existing"},
+					"settings":{"model":{"current":` + current + `,"available":[
+						{"ref":{"providerId":"other","modelId":"alpha"},"reasoning":{"levels":[{"value":"enabled"}],"defaultLevel":"enabled"}},
+						{"ref":{"providerId":"demo","modelId":"alpha"},"reasoning":{"levels":[{"value":"low"},{"value":"high"},{"value":"max"}],"defaultLevel":"high"}},
+						{"ref":{"providerId":"demo","modelId":"beta"},"reasoning":{"levels":[{"value":"low"},{"value":"max"}]}},
+						{"ref":{"providerId":"demo","modelId":"plain"}}
+					]}}
+				}`)})
+				continue
+			case "session/setModel":
+				setModel, _ = params["model"].(map[string]any)
+			case "session/send":
+				sel, _ := params["modelSelection"].(map[string]any)
+				if sel == nil || !reflect.DeepEqual(setModel, sel) {
+					writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32602, "message": "missing or inconsistent model selection"}})
+					continue
+				}
+				options, _ := sel["options"].(map[string]any)
+				level, _ := options["reasoningLevel"].(string)
+				if sel["modelId"] == "alpha" && level == "" {
+					writeObj(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "Reasoning level is required"}})
+					continue
+				}
+				writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
+				writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+					"sessionId": "sess_existing", "type": "model.streaming",
+					"payload": map[string]any{"kind": "text_delta", "delta": fmt.Sprintf("%s/%s=%s", sel["providerId"], sel["modelId"], level)},
+				}})
+				writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+					"sessionId": "sess_existing", "type": "turn.completed", "payload": map[string]any{"outcome": "done"},
+				}})
+				continue
+			}
+		}
 
 		switch method {
 		case "session/create":
@@ -1386,6 +1532,53 @@ func TestHelperZCodeServer(t *testing.T) {
 			writeObj(map[string]any{"id": id, "result": map[string]any{"accepted": true}})
 
 			switch scenario {
+			case "parallel", "merged", "child_failure", "cancel_wait", "server_cancel":
+				event := func(kind string, payload any) {
+					writeObj(map[string]any{"method": "session/event", "params": map[string]any{
+						"sessionId": sessionID, "event": map[string]any{"type": kind, "payload": payload},
+					}})
+				}
+				task := func(id, status string) {
+					event("session.updated", map[string]string{"taskId": id, "taskKind": "subagent", "status": status})
+				}
+				resume := func(id string) {
+					event("turn.started", map[string]any{"originMeta": map[string]any{
+						"backgroundSource": "subagent", "workId": id, "subagentResult": map[string]string{"status": "completed"},
+					}})
+				}
+				event("turn.started", nil)
+				event("session.updated", map[string]string{"taskId": "server", "taskKind": "bash", "status": "running"})
+				switch scenario {
+				case "parallel", "cancel_wait":
+					task("a", "running")
+					task("a", "running")
+					task("b", "running")
+					if scenario == "parallel" {
+						event("model.streaming", map[string]string{"kind": "text_delta", "delta": "waiting"})
+					}
+					event("turn.completed", nil)
+					if scenario == "cancel_wait" {
+						event("model.streaming", map[string]string{"kind": "text_delta", "delta": "waiting"})
+						continue
+					}
+					resume("a")
+					task("a", "completed")
+					task("b", "completed")
+					event("model.streaming", map[string]string{"kind": "text_delta", "delta": "first result"})
+					event("turn.completed", map[string]bool{"backgroundSubagentResultConsumed": true})
+					resume("b")
+				case "server_cancel":
+					task("a", "running")
+					event("turn.completed", map[string]string{"resultType": "cancelled"})
+					continue
+				case "merged":
+					task("a", "running")
+					task("a", "completed")
+				case "child_failure":
+					writeObj(json.RawMessage(`{"method":"session/event","params":{"sessionId":"child","type":"turn.failed","payload":{"message":"mock child failure"}}}`))
+				}
+				event("model.streaming", map[string]string{"kind": "text_delta", "delta": "final"})
+				event("turn.completed", map[string]bool{"backgroundSubagentResultConsumed": true})
 			case "full_turn":
 				for _, update := range []struct{ sid, source, title string }{
 					{sessionID, "first_input", "Inspect workspace and run go test"},

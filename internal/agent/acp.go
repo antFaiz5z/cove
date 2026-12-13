@@ -1408,6 +1408,11 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 			}
 		}
 	}
+	// OpenCode refreshes the allowed efforts when switching models. Keep its
+	// active level when a saved or inferred choice is absent from the new list.
+	if req.Provider == ProviderOpenCode && !sessRes.configOptionByCategory("thought_level").acceptsValue(effort) {
+		effort = ""
+	}
 	if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
 		// Antigravity and Hermes use different configuration IDs for reasoning.
 		id := sessRes.configID("thought_level")

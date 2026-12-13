@@ -301,6 +301,9 @@ func TestHelperCodexAppServer(t *testing.T) {
 				continue
 			}
 			if os.Getenv("COVE_TEST_CODEX_TURN_FAILURE") == "1" {
+				// A child finishing on the shared transport must not mask the parent's failure.
+				write(map[string]any{"method": "turn/started", "params": json.RawMessage(`{"threadId":"child","turn":{"id":"child-turn"}}`)})
+				write(map[string]any{"method": "turn/completed", "params": json.RawMessage(`{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}`)})
 				write(map[string]any{
 					"method": "turn/completed",
 					"params": json.RawMessage(`{"turn":{"id":"turn-1","status":"failed","error":{"message":"Synthetic request failed","additionalDetails":"Synthetic provider detail"}}}`),
