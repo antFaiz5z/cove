@@ -241,3 +241,135 @@ func TestFlowToolConcurrentHelp(t *testing.T) {
 		t.Fatal("cancelled turn mutated flow")
 	}
 }
+
+func TestFlowAsyncAssistance(t *testing.T) {
+	for _, scenario := range []string{"resume", "combined", "late", "revision", "uncertain", "question", "strict"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			runSyntheticGit(t, root, "init", "-b", "main")
+			runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "seed")
+			a, tt := newHeadlessApp(false, "en")
+			defer a.Close()
+			a.WorktreeRoot = t.TempDir()
+			a.Repos = []Repo{{ID: "sample", Name: "sample", Path: root, BaseBranch: "main"}}
+			runner := make(flowRunner, 10)
+			a.Runner = runner
+			team := sampleSavedTeam()
+			role := config.AgentRole{Provider: "codex"}
+			f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
+			f.Workers = team.Workers
+			f.Autonomy = config.AutonomyAutoIntegrate
+			if scenario == "strict" {
+				f.Autonomy = config.AutonomyStrict
+			}
+			for _, id := range []string{"a", "b", "c"} {
+				f.Tasks = append(f.Tasks, config.FlowTask{ID: id, Title: id, Role: role})
+			}
+			if scenario == "question" {
+				f.Tasks = append(f.Tasks, config.FlowTask{ID: "d", Title: "d", Role: role})
+			}
+			next := func() flowTurn {
+				t.Helper()
+				frameUntil(t, tt, "turn", func() bool { return len(runner) > 0 || f.Error != "" })
+				if len(runner) == 0 {
+					t.Fatal(f.State, f.Error)
+				}
+				return <-runner
+			}
+			ask := func(turn flowTurn, q string) {
+				turn.emit(agent.Event{Kind: agent.EventFlowTool, ToolID: "request_help", Text: `{"message":"` + q + `"}`})
+			}
+			finish := func(turn flowTurn, body string) {
+				turn.emit(agent.Event{Kind: agent.EventText, Text: body})
+				turn.emit(agent.Event{Kind: agent.EventDone})
+				tt.Frame()
+			}
+			a.startFlow(f, "build")
+			first, second := next(), next()
+			ask(first, "format?")
+			if scenario == "combined" {
+				ask(second, "size?")
+				second.emit(agent.Event{Kind: agent.EventDone})
+			}
+			finish(first, "Blocked")
+			if !f.Tasks[2].Step.Running || !f.Steps[flowPlan].Running || f.Phase != "build" {
+				t.Fatal("expected assist and queued sibling to run concurrently", f.State, f.Error)
+			}
+			lead, third := next(), next()
+			if third.req.Coordinator {
+				lead, third = third, lead
+			}
+			if lead.req.FlowTools != "assist" || !lead.req.Coordinator || lead.req.Mode != agent.CoordinatorMode(lead.req.Provider) || !strings.Contains(lead.req.Prompt, "format?") || third.req.FlowTools != "worker" || third.req.ThreadID != f.Tasks[2].Step.ThreadID {
+				t.Fatal("incorrect concurrent scopes")
+			}
+			if scenario == "combined" && !strings.Contains(lead.req.Prompt, "size?") {
+				t.Fatal("missing second request")
+			}
+			if scenario == "late" {
+				ask(second, "size?")
+				finish(second, "Blocked")
+			}
+			if scenario == "revision" {
+				lead.emit(agent.Event{Kind: agent.EventFlowTool, ToolID: "revise_plan", Text: `{"tasks":[{"id":"extra","title":"Extra","role":"worker-1","depends_on":["a"]}]}`})
+			}
+			reply := "Use plain text\nCOVE_TASK_DONE"
+			if scenario == "uncertain" {
+				reply = "Need confirmation"
+			}
+			if scenario == "question" {
+				reply = "Should we change the format?\nCOVE_TASK_DONE"
+			}
+			finish(lead, reply)
+			if scenario == "question" {
+				finish(second, "OK\nCOVE_TASK_DONE")
+				if f.State != "paused" || f.Tasks[3].Step.Running {
+					t.Fatal("sibling completion bypassed pending question", f.State)
+				}
+				finish(third, "OK\nCOVE_TASK_DONE")
+				return
+			}
+			if scenario == "strict" || scenario == "revision" || scenario == "uncertain" {
+				finish(second, "OK\nCOVE_TASK_DONE")
+				finish(third, "OK\nCOVE_TASK_DONE")
+				if f.State != "paused" || !pendingHelp(f) || len(f.Tasks) != 3 || len(runner) != 0 || !f.Tasks[2].Step.Done {
+					t.Fatal("lost gate or sibling", f.State, f.Error)
+				}
+				if scenario == "revision" && f.ToolPlan == "" {
+					t.Fatal("proposal lost", f.Error)
+				}
+				return
+			}
+			if scenario == "resume" {
+				finish(third, "OK\nCOVE_TASK_DONE")
+			}
+			resumed := next()
+			if scenario == "late" {
+				other := next()
+				if resumed.req.Coordinator {
+					resumed, other = other, resumed
+				}
+				if other.req.FlowTools != "assist" || !strings.Contains(other.req.Prompt, "size?") || strings.Contains(other.req.Prompt, "format?") {
+					t.Fatal("late request misrouted")
+				}
+				finish(other, "Use 10\nCOVE_TASK_DONE")
+			}
+			if scenario == "combined" || scenario == "late" {
+				finish(third, "OK\nCOVE_TASK_DONE")
+				another := next()
+				if another.req.ThreadID == resumed.req.ThreadID || !strings.Contains(another.req.Prompt, "Use ") {
+					t.Fatal("second worker not resumed")
+				}
+				if scenario == "combined" && resumed.req.ThreadID == second.req.ThreadID {
+					resumed = another
+				}
+				if scenario == "late" && !strings.Contains(another.req.Prompt, "Use 10") {
+					t.Fatal("stale guidance")
+				}
+			}
+			if resumed.req.ThreadID != first.req.ThreadID || !strings.Contains(resumed.req.Prompt, "Use plain text") || pendingHelp(f) || f.Advice != "" || f.Steps[flowPlan].Running {
+				t.Fatal("incorrect resume", f.State, f.Error)
+			}
+			a.pauseFlow(f, "cancelled")
+		})
+	}
+}
