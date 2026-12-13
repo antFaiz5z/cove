@@ -52,7 +52,7 @@ func (a *App) deliveryDraft(f *config.Flow) *deliveryDraft {
 	case "checkpoint":
 		d.commits = []commitDraft{{"fix", a.flowCheckout(f, flowPlan), ui.NewSignal(repairSubject)}}
 	case "integrate":
-		for _, i := range readyWorkers(f) {
+		for _, i := range integrationWorkers(f) {
 			if stepAt(f, i).Skipped {
 				continue
 			}

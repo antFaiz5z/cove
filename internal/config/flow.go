@@ -67,6 +67,7 @@ type FlowStep struct {
 }
 
 type FlowTask struct {
+	DiffStat     string    `json:"diff_stat,omitempty"`
 	CheckCommand string    `json:"check_command,omitempty"`
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
@@ -89,10 +90,11 @@ const (
 )
 
 type Flow struct {
-	Autonomy  string   `json:"autonomy,omitempty"`
-	ToolPlan  string   `json:"tool_plan,omitempty"`
-	Advice    string   `json:"advice,omitempty"`
-	AdviceFor []string `json:"advice_for,omitempty"` // Immutable worker IDs included in the current assistance prompt.
+	IntegrationTask string   `json:"integration_task,omitempty"`
+	Autonomy        string   `json:"autonomy,omitempty"`
+	ToolPlan        string   `json:"tool_plan,omitempty"`
+	Advice          string   `json:"advice,omitempty"`
+	AdviceFor       []string `json:"advice_for,omitempty"` // Immutable worker IDs included in the current assistance prompt.
 
 	TeamName         string `json:"team_name,omitempty"`
 	TeamInstructions string `json:"team_instructions,omitempty"`

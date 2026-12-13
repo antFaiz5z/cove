@@ -32,7 +32,7 @@ func (a *App) runningFlowStep(th *Thread) (*config.Flow, int) {
 }
 
 func (a *App) flowToolOwner(th *Thread) (*config.Flow, int, string) {
-	if f, i := a.runningFlowStep(th); f != nil && (f.State == f.Phase || f.Phase == "build" && f.State == "paused" && f.Advice != "") {
+	if f, i := a.runningFlowStep(th); f != nil && (f.State == f.Phase || f.Phase == "build" && (f.State == "merging" || f.State == "paused" && f.Advice != "")) {
 		if i == flowPlan && f.Phase == "build" && pendingHelp(f) {
 			return f, i, "assist"
 		}

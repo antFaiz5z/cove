@@ -2,11 +2,97 @@ package coveui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"cove/internal/config"
 	"cove/internal/git"
 )
+
+// Keep previews, retries and approved resolutions scoped to the incoming
+// branch even if an earlier task in the array is still unfinished.
+func integrationWorkers(f *config.Flow) []int {
+	wave := readyWorkers(f)
+	if f.IntegrationTask == "" {
+		return wave
+	}
+	i := ownerIndex(f, f.IntegrationTask)
+	if i < firstTask || !slices.Contains(wave, i) {
+		return nil
+	}
+	return []int{i}
+}
+
+func (a *App) integrateReady(f *config.Flow, wave, deferred []int) bool {
+	if f.Autonomy != config.AutonomyAutoIntegrate || f.Phase != "build" || len(f.Tasks) == 0 || batchComplete(f) ||
+		f.Advice != "" || f.ToolPlan != "" || pendingHelp(f) || f.Steps[flowPlan].Running || a.integrationBusy(f) {
+		return false
+	}
+	// A newly unlocked worker reads CleanHead before creating its checkout.
+	// Its launch callback will reconsider any completions that arrive meanwhile.
+	for _, i := range wave {
+		step := stepAt(f, i)
+		if step.ThreadID == "" && a.flow.launches[step] != nil {
+			return false
+		}
+	}
+	repo := a.repoByID(f.RepoID)
+	if repo == nil {
+		return false
+	}
+	target := a.flowCheckout(f, flowPlan)
+	for _, i := range wave {
+		step := stepAt(f, i)
+		if !step.Done || step.Skipped || step.Running || slices.Contains(deferred, i) {
+			continue
+		}
+		worker := a.flowCheckout(f, i)
+		if a.flowCheckoutBusy(worker.Path) {
+			continue
+		}
+		root, ctx := repo.Path, a.flowCtx()
+		f.State = "merging"
+		a.flowTransition(f)
+		go func() {
+			var merged bool
+			var stat string
+			err := target.Validate(ctx, root)
+			if err == nil {
+				before := git.HeadSHA(ctx, target.Path)
+				merged, err = git.IntegrateClean(ctx, target, worker)
+				if merged {
+					stat = git.IntegrationStat(ctx, target, before)
+				}
+			}
+			a.runOnUI(func() {
+				if !a.flowInRuns(f) || f.State != "merging" || f.Phase != "build" {
+					return
+				}
+				if err != nil {
+					f.IntegrationTask = workerID(f, i)
+					f.Phase = "integrate"
+					f.Error = err.Error()
+					state := "failed"
+					if errors.Is(err, git.ErrIntegrationConflict) {
+						state = "conflict"
+					}
+					a.pauseFlow(f, state)
+					return
+				}
+				if merged {
+					f.Tasks[i-firstTask].Integrated = true
+					f.Tasks[i-firstTask].DiffStat = stat
+				} else {
+					deferred = append(deferred, i)
+				}
+				f.State = "build"
+				a.scheduleReady(f, deferred)
+			})
+		}()
+		return true
+	}
+	return false
+}
 
 // Only fresh worker batches may skip confirmation. A repair checkpoint
 // still needs its own turn-specific grant, even under auto integration.
@@ -53,7 +139,7 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 	root := repo.Path
 	target := a.flowCheckout(f, 0)
 	var workers []git.Checkout
-	wave := readyWorkers(f)
+	wave := integrationWorkers(f)
 	if f.State == "checkpoint" {
 		f.Phase = "checkpoint"
 	} else {
@@ -100,6 +186,10 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 			})
 			return
 		}
+		var before, stat string
+		if err == nil && len(workers) == 1 {
+			before = git.HeadSHA(ctx, target.Path)
+		}
 		if err == nil && resolution != nil {
 			err = git.CommitResolution(ctx, target, workers, resolution)
 		}
@@ -118,6 +208,9 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				}
 				err = git.IntegrateWithMessages(ctx, target, remaining, messages)
 			}
+		}
+		if err == nil && before != "" {
+			stat = git.IntegrationStat(ctx, target, before)
 		}
 		a.runOnUI(func() {
 			if !a.flowInRuns(f) {
@@ -145,6 +238,13 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 			if len(workers) > 0 && len(f.Tasks) > 0 {
 				for _, i := range wave {
 					f.Tasks[i-firstTask].Integrated = true
+					f.Tasks[i-firstTask].DiffStat = stat
+				}
+				if f.IntegrationTask != "" {
+					f.IntegrationTask = ""
+					f.State, f.Phase = "build", "build"
+					a.scheduleWorkers(f)
+					return
 				}
 				if len(readyWorkers(f)) > 0 {
 					a.startFlow(f, "build")
