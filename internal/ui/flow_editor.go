@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/config"
 
@@ -36,12 +37,34 @@ func (a *App) defaultRole() config.AgentRole {
 }
 
 type roleForm struct {
-	role                config.AgentRole
-	name, prompt, model *ui.Signal[string]
+	role                        config.AgentRole
+	name, prompt, model, effort *ui.Signal[string]
 }
 
 func newRoleForm(role config.AgentRole) roleForm {
-	return roleForm{role, ui.NewSignal(role.Name), ui.NewSignal(role.Prompt), ui.NewSignal(role.Model)}
+	return roleForm{
+		role:   role.Clone(),
+		name:   ui.NewSignal(role.Name),
+		prompt: ui.NewSignal(role.Prompt),
+		model:  ui.NewSignal(role.Model),
+		effort: ui.NewSignal(role.Effort),
+	}
+}
+
+func parseFlowCheckCommands(raw string) (string, []string) {
+	var cmds []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			cmds = append(cmds, trimmed)
+		}
+	}
+	if len(cmds) == 0 {
+		return "", nil
+	}
+	if len(cmds) == 1 {
+		return cmds[0], nil
+	}
+	return cmds[0], cmds
 }
 
 func (a *App) editRole(role config.AgentRole) {
@@ -136,6 +159,9 @@ func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh f
 		}
 		w.role.Provider = string(provider)
 		w.model.Set(a.DefaultModels[provider])
+		if w.effort != nil {
+			w.effort.Set("")
+		}
 		refresh()
 	}
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
@@ -189,15 +215,19 @@ func (a *App) roleFields(p components.Palette, w *roleForm, refresh, cancel func
 			a.renderRoleModel(p, w)
 		}, s.Grow(1))
 	})
+	a.renderRoleEffortRow(p, w)
 	field("flow.prompt", func() {
 		flowTextArea(p, "flow-prompt", w.prompt, a.t("flow.promptHint"))
 	}, s.Width(s.Fill))
 	ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 		components.SecondaryButton(p, a.t("rename.cancel"), nil).OnClick(cancel)
 		components.PrimaryButton(p, a.t("flow.saveRole"), icons.check).Key("save-role").OnClick(func() {
-			r := w.role
+			r := w.role.Clone()
 			r.Name = strings.TrimSpace(w.name.Peek())
 			r.Model = strings.TrimSpace(w.model.Peek())
+			if w.effort != nil {
+				r.Effort = strings.TrimSpace(w.effort.Peek())
+			}
 			r.Prompt = strings.TrimSpace(w.prompt.Peek())
 			if r.Name == "" || r.Prompt == "" || r.Provider == "" || slices.ContainsFunc(a.flow.roles, func(v config.AgentRole) bool { return v.ID != r.ID && strings.EqualFold(v.Name, r.Name) }) {
 				a.toast(a.t("flow.invalidRole"))
@@ -221,12 +251,12 @@ func (a *App) roleFields(p components.Palette, w *roleForm, refresh, cancel func
 
 func (a *App) editFlow(original *config.Flow, source *Thread) {
 	w := &a.flow
-	d := config.Flow{RepoID: w.project}
+	d := config.Flow{RepoID: w.project, Autonomy: config.AutonomyStrict}
 	if original != nil {
 		d = cloneFlow(original)
 		if d.State != "draft" && d.State != "pending" {
 			// Copy the plan and its assignments, never progress, branch or PR identity.
-			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, Tasks: d.Tasks, CheckCommand: d.CheckCommand, CheckCommands: d.CheckCommands, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
+			d = config.Flow{RepoID: d.RepoID, Base: d.Base, Goal: d.Goal, Autonomy: d.Autonomy, Roles: d.Roles, Workers: d.Workers, Tester: d.Tester, TeamName: d.TeamName, TeamInstructions: d.TeamInstructions, Tasks: d.Tasks, CheckCommand: d.CheckCommand, CheckCommands: d.CheckCommands, Parallel: d.Parallel, TokenBudget: d.TokenBudget, Fallback: d.Fallback}
 			for i := range d.Tasks {
 				d.Tasks[i].Step = config.FlowStep{}
 				d.Tasks[i].Integrated = false
@@ -258,7 +288,7 @@ func (a *App) editFlow(original *config.Flow, source *Thread) {
 	}
 	w.draft = d
 	w.prompt = ui.NewSignal(d.Goal)
-	w.check = ui.NewSignal(d.CheckCommand)
+	w.check = ui.NewSignal(strings.Join(flowCommands(&d), "\n"))
 	a.goFlow("new")
 }
 
@@ -441,7 +471,16 @@ func (a *App) renderFlowEditor(p components.Palette) {
 		}
 		return false
 	})
-	components.TextField(p, "flow-check", w.check, a.t("flow.command"))
+	flowCheckArea := ui.TextAreaBase(w.check).Placeholder(a.t("flow.commandChainHint")).Lines(1, 4)
+	flowCheckArea.Key("flow-check").Label(a.t("flow.commandChainHint")).Style(
+		s.Width(s.Fill), s.Padding(10, 12), s.FontSize(13),
+		s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted),
+		s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border),
+		s.Radius(components.RadiusControl),
+		s.Hover(s.BorderColor(p.BorderStrong)),
+		s.Focused(s.BorderColor(p.BorderStrong)),
+		components.HoverTransition,
+	)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		flowLabel(p, a.t("flow.roles"))
 		if d.TeamName != "" {
@@ -511,9 +550,13 @@ func (a *App) submitFlow(state string) {
 	}
 	f.TokenBudget = d.TokenBudget
 	f.Parallel, f.Fallback = d.Parallel, d.Fallback
+	if d.Autonomy == config.AutonomyAutoIntegrate {
+		f.Autonomy = config.AutonomyAutoIntegrate
+	} else {
+		f.Autonomy = config.AutonomyStrict
+	}
 	f.Goal = goal
-	f.CheckCommand = strings.TrimSpace(w.check.Peek())
-	f.CheckCommands = slices.Clone(d.CheckCommands)
+	f.CheckCommand, f.CheckCommands = parseFlowCheckCommands(w.check.Peek())
 	f.RepoID = repo.ID
 	f.Base = d.Base
 	f.Roles = cloneRoles(d.Roles)
@@ -550,6 +593,92 @@ func (a *App) submitFlow(state string) {
 	a.startFlow(f, state)
 }
 
+func (a *App) roleEffortChoice(provider Provider, modelID string) (agent.ModelChoice, bool) {
+	choices := a.modelsForProvider(provider)
+	target := strings.TrimSpace(modelID)
+	if target == "" {
+		target = strings.TrimSpace(a.DefaultModels[provider])
+	}
+	for _, ch := range choices {
+		if matched, _ := ch.MatchesModel(target, ""); matched && len(ch.Efforts) > 0 {
+			return ch, true
+		}
+	}
+	return agent.ModelChoice{}, false
+}
+
+func (a *App) renderRoleEffortRow(p components.Palette, w *roleForm) {
+	if w.effort == nil {
+		return
+	}
+	provider := Provider(w.role.Provider)
+	ui.Dynamic(func() {
+		a.sig.settingsRev.Get()
+		modelID := w.model.Get()
+		effort := strings.TrimSpace(w.effort.Get())
+		ch, hasChoices := a.roleEffortChoice(provider, modelID)
+		if !hasChoices && effort == "" {
+			return
+		}
+		active := effort
+		if hasChoices && active == "" {
+			for _, opt := range ch.Efforts {
+				if opt.ModelID != "" && opt.ModelID == modelID {
+					active = opt.Level
+					break
+				}
+			}
+		}
+		opts := []flowOption{{"", a.t("model.default")}}
+		seen := map[string]bool{"": true}
+		for _, opt := range ch.Efforts {
+			if seen[opt.Level] {
+				continue
+			}
+			seen[opt.Level] = true
+			opts = append(opts, flowOption{opt.Level, a.localizedEffortLabel(opt.Level, opt.Label)})
+		}
+		if active != "" && !seen[active] {
+			opts = append(opts, flowOption{active, a.localizedEffortLabel(active, active)})
+		}
+		ui.Row().Key("role-effort-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			flowLabel(p, a.t("model.thinkingEffort"))
+			a.flowPicker(p, "role-effort", active, opts, func(level string) {
+				if level == "" {
+					w.effort.Set("")
+					if hasChoices {
+						for _, opt := range ch.Efforts {
+							if opt.ModelID != "" && opt.ModelID == w.model.Peek() {
+								w.model.Set(ch.ID)
+								break
+							}
+						}
+					}
+					return
+				}
+				if hasChoices {
+					for _, opt := range ch.Efforts {
+						if opt.Level == level {
+							if opt.ModelID != "" {
+								// Variant-encoded models (e.g. Antigravity) select via ModelID, not Effort.
+								w.model.Set(opt.ModelID)
+								w.effort.Set("")
+							} else {
+								if w.model.Peek() != "" && w.model.Peek() != ch.ID {
+									w.model.Set(ch.ID)
+								}
+								w.effort.Set(level)
+							}
+							return
+						}
+					}
+				}
+				w.effort.Set(level)
+			})
+		})
+	})
+}
+
 func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 	provider := Provider(w.role.Provider)
 	open := a.flowPickerOpen("role-model")
@@ -562,8 +691,9 @@ func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 			label = a.t("model.default")
 		}
 		for _, ch := range choices {
-			if ch.ID != "" && ch.ID == current && ch.Label != "" {
+			if matched, _ := ch.MatchesModel(current, ""); matched && ch.Label != "" {
 				label = ch.Label
+				break
 			}
 		}
 		trigger := ui.ButtonBase().Key("role-model").Label(label).Tooltip(label).Style(
@@ -601,7 +731,20 @@ func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 		})
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
 			panel.Key("role-model-menu").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
-				pick := func(id string) { open.Set(false); w.model.Set(id) }
+				pick := func(id string) {
+					open.Set(false)
+					w.model.Set(id)
+					if w.effort != nil {
+						cur := strings.TrimSpace(w.effort.Peek())
+						if cur != "" {
+							ch, ok := a.roleEffortChoice(provider, id)
+							supported := ok && slices.ContainsFunc(ch.Efforts, func(e agent.EffortOption) bool { return e.Level == cur && e.ModelID == "" })
+							if !supported {
+								w.effort.Set("")
+							}
+						}
+					}
+				}
 				a.renderCustomModelRow(p, "role-model-", pick)
 				ui.ScrollView().Key("role-model-scroll").Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
 					row := func(id, name string) {

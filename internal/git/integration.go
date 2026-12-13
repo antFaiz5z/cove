@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -245,4 +247,163 @@ func WorkerDiff(ctx context.Context, path, base string) string {
 		return stat
 	}
 	return stat + "\n" + files
+}
+
+// MergeBase returns the common ancestor commit of two refs, or "" on error.
+func MergeBase(ctx context.Context, dir, refA, refB string) string {
+	out, err := runGit(ctx, dir, "merge-base", "--end-of-options", refA, refB)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// ChangedPaths returns the sorted, deduplicated repository-relative paths
+// touched in a worker checkout since base (committed edits, staged/unstaged
+// tracked changes, and untracked non-ignored files).
+func ChangedPaths(ctx context.Context, dir, base string) ([]string, error) {
+	seen := map[string]struct{}{}
+	addNul := func(out string) {
+		for item := range strings.SplitSeq(out, "\x00") {
+			if p, ok := normalizeRepoPath(item); ok && p != "." {
+				seen[p] = struct{}{}
+			}
+		}
+	}
+	if strings.TrimSpace(base) != "" {
+		out, err := runGit(ctx, dir, "-c", "core.quotePath=false", "diff", "--name-only", "-z", "--end-of-options", base, "HEAD", "--")
+		if err != nil {
+			return nil, err
+		}
+		addNul(out)
+	}
+	out, err := runGit(ctx, dir, "-c", "core.quotePath=false", "diff", "--name-only", "-z", "HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	addNul(out)
+	out, err = runGit(ctx, dir, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	addNul(out)
+	paths := make([]string, 0, len(seen))
+	for p := range seen {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
+// TouchesSetupScripts returns sorted paths that match any repository worktree
+// setup script (case-insensitively so macOS/Windows variants cannot bypass it).
+func TouchesSetupScripts(paths []string) []string {
+	var hits []string
+	for _, raw := range paths {
+		p, ok := normalizeRepoPath(raw)
+		if !ok || p == "." {
+			continue
+		}
+		for _, script := range SetupScriptPaths {
+			if strings.EqualFold(p, script) {
+				if !slices.Contains(hits, p) {
+					hits = append(hits, p)
+				}
+				break
+			}
+		}
+	}
+	slices.Sort(hits)
+	return hits
+}
+
+// OutOfScopePaths returns sorted changed paths that fall outside all declared
+// scopePaths. An empty (or whitespace-only) scopePaths list is unrestricted.
+func OutOfScopePaths(changed, scopePaths []string) []string {
+	hasConstraint := false
+	type rule struct {
+		pattern string
+		glob    bool
+		any     bool
+	}
+	var rules []rule
+	for _, raw := range scopePaths {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		hasConstraint = true
+		s = strings.ReplaceAll(s, "\\", "/")
+		if strings.HasPrefix(s, "/") {
+			continue
+		}
+		if s == "*" || s == "**" || s == "." || s == "./" {
+			rules = append(rules, rule{any: true})
+			continue
+		}
+		dirGlob := false
+		if trimmed, ok := strings.CutSuffix(s, "/**"); ok {
+			s = trimmed
+			dirGlob = true
+		}
+		clean := path.Clean(s)
+		if clean == "." {
+			rules = append(rules, rule{any: true})
+			continue
+		}
+		if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+			continue
+		}
+		hasGlob := !dirGlob && strings.ContainsAny(clean, "*?[")
+		rules = append(rules, rule{pattern: clean, glob: hasGlob})
+	}
+	if !hasConstraint {
+		return nil
+	}
+	var violations []string
+	for _, raw := range changed {
+		p, ok := normalizeRepoPath(raw)
+		if !ok || p == "." {
+			continue
+		}
+		allowed := false
+		for _, r := range rules {
+			if r.any {
+				allowed = true
+				break
+			}
+			if r.glob {
+				if matched, err := path.Match(r.pattern, p); err == nil && matched {
+					allowed = true
+					break
+				}
+				continue
+			}
+			if p == r.pattern || strings.HasPrefix(p, r.pattern+"/") {
+				allowed = true
+				break
+			}
+		}
+		if !allowed && !slices.Contains(violations, p) {
+			violations = append(violations, p)
+		}
+	}
+	slices.Sort(violations)
+	return violations
+}
+
+func normalizeRepoPath(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	if strings.HasPrefix(s, "/") {
+		return "", false
+	}
+	clean := path.Clean(s)
+	if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", false
+	}
+	return clean, true
 }

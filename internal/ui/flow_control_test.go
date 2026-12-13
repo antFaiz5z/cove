@@ -808,3 +808,125 @@ func TestFlowAutonomyRepairGate(t *testing.T) {
 		t.Fatal("repair approval survived budget gate", f.State)
 	}
 }
+
+func TestFlowEditorAndPlanControlsUI(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-en", dark: false, locale: "en"},
+		{name: "dark-zh", dark: true, locale: "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			a.Repos = []Repo{{ID: "repo-1", Name: "sample", Path: t.TempDir(), BaseBranch: "main"}}
+			a.EnabledAgents[ProviderClaude] = true
+			a.EnabledAgents[ProviderCodex] = true
+			tt.Frame()
+
+			// 1. Flow editor: Autonomy picker + multi-line CheckCommands + clone preservation.
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+				tt.Frame()
+			}
+			a.editFlow(nil, nil)
+			a.flow.prompt.Set("Ship orchestration controls")
+			a.flow.check.Set("go vet ./...\ngo test ./internal/ui")
+			tt.Frame()
+			if !tt.HasText(a.t("flow.autonomy")) {
+				t.Fatal("missing flow.autonomy label")
+			}
+			click(a.t("flow.autonomyStrict"))
+			click(a.t("flow.autonomyAuto"))
+			if a.flow.draft.Autonomy != config.AutonomyAutoIntegrate {
+				t.Fatalf("draft Autonomy = %q, want %q", a.flow.draft.Autonomy, config.AutonomyAutoIntegrate)
+			}
+			if !tt.HasText(a.t("flow.autonomyHint")) {
+				t.Fatal("expected autonomy hint when auto_integrate is selected")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "flow-editor-"+tc.name+".png"), tt.Image())
+			}
+			click(a.t("flow.saveDraft"))
+			if len(a.flow.runs) != 1 {
+				t.Fatalf("expected 1 saved flow, got %d", len(a.flow.runs))
+			}
+			saved := a.flow.runs[0]
+			if saved.Autonomy != config.AutonomyAutoIntegrate {
+				t.Fatalf("saved Autonomy = %q, want %q", saved.Autonomy, config.AutonomyAutoIntegrate)
+			}
+			if saved.CheckCommand != "go vet ./..." || len(saved.CheckCommands) != 2 || saved.CheckCommands[1] != "go test ./internal/ui" {
+				t.Fatalf("saved checks = (%q, %v)", saved.CheckCommand, saved.CheckCommands)
+			}
+
+			// Reusing a completed flow preserves Autonomy and multi-line CheckCommands.
+			saved.State = "done"
+			a.editFlow(saved, nil)
+			tt.Frame()
+			if a.flow.draft.Autonomy != config.AutonomyAutoIntegrate {
+				t.Fatalf("cloned draft Autonomy = %q, want %q", a.flow.draft.Autonomy, config.AutonomyAutoIntegrate)
+			}
+			if got := a.flow.check.Peek(); got != "go vet ./...\ngo test ./internal/ui" {
+				t.Fatalf("rehydrated check text = %q", got)
+			}
+
+			// 2. Plan editor: ScopePaths and per-task CheckCommand round-trip.
+			saved.State = "confirm"
+			saved.Tasks = []config.FlowTask{{ID: "task1", Title: "Initial task", Role: config.AgentRole{Provider: "codex"}}}
+			a.showFlow(saved)
+			tt.Frame()
+			a.editPlan(saved)
+			tt.Frame()
+			if a.flow.plan[0].scopePaths == nil || a.flow.plan[0].checkCommand == nil {
+				t.Fatal("missing plan task scope or check signal")
+			}
+			a.flow.plan[0].scopePaths.Set("internal/ui/, internal/git/integration.go")
+			a.flow.plan[0].checkCommand.Set("go test ./internal/ui")
+			tt.Frame()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "flow-plan-"+tc.name+".png"), tt.Image())
+			}
+			click(a.t("flow.savePlan"))
+			if got := saved.Tasks[0].ScopePaths; len(got) != 2 || got[0] != "internal/ui/" || got[1] != "internal/git/integration.go" {
+				t.Fatalf("saved ScopePaths = %v", got)
+			}
+			if saved.Tasks[0].CheckCommand != "go test ./internal/ui" {
+				t.Fatalf("saved task CheckCommand = %q", saved.Tasks[0].CheckCommand)
+			}
+
+			// 3. Role editor: Thinking Effort picker saves AgentRole.Effort.
+			choices := a.modelsForProvider(ProviderClaude)
+			var effortModelID string
+			for _, ch := range choices {
+				if ch.ID != "" && len(ch.Efforts) > 0 && ch.Efforts[0].ModelID == "" {
+					effortModelID = ch.ID
+					break
+				}
+			}
+			if effortModelID == "" {
+				t.Fatal("expected at least one Claude model choice with effort tiers")
+			}
+			a.editRole(config.AgentRole{Provider: string(ProviderClaude), Model: effortModelID})
+			a.flow.roleForm.name.Set("Architect")
+			a.flow.roleForm.prompt.Set("Design clean boundaries.")
+			tt.Frame()
+			if !tt.HasText(a.t("model.thinkingEffort")) {
+				t.Fatal("missing thinking effort label in role editor")
+			}
+			click(a.t("model.default"))
+			click(a.t("model.effort.high"))
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "flow-role-"+tc.name+".png"), tt.Image())
+			}
+			click(a.t("flow.saveRole"))
+			if len(a.flow.roles) == 0 || a.flow.roles[len(a.flow.roles)-1].Effort != "high" {
+				t.Fatalf("saved role effort = %+v", a.flow.roles)
+			}
+		})
+	}
+}

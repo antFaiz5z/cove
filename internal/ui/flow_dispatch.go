@@ -208,7 +208,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 	f.Phase = phase
 	root, base, setup := repo.Path, f.Base, a.RunSetupScript
 	continuation, diverged := f.ContinueSHA, a.t("team.diverged")
-	baseSHA := f.BaseSHA
+	baseSHA, autonomy := f.BaseSHA, f.Autonomy
 	// Pin the checkout separately from permission to commit. A retry after a
 	// failed preflight must recheck the same revision before handing it to a worker.
 	checkFix := phase == "fix" && (f.Reviewed != "" || approvedHead != "")
@@ -272,7 +272,15 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 					break
 				}
 				starts[i] = start
-				trees[i].Branch, trees[i].Path, _, err = git.CreateWorktree(ctx, root, t.Path, t.Branch, start, setup)
+				runSetup := setup
+				if i != flowPlan {
+					approvedBase := baseSHA
+					if approvedBase == "" {
+						approvedBase = origin
+					}
+					runSetup = allowFlowWorktreeSetup(setup, autonomy, approvedBase, start)
+				}
+				trees[i].Branch, trees[i].Path, _, err = git.CreateWorktree(ctx, root, t.Path, t.Branch, start, runSetup)
 				if err != nil {
 					break
 				}

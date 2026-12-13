@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -8,6 +9,66 @@ import (
 	"cove/internal/config"
 	"cove/internal/git"
 )
+
+type scopeViolationError struct {
+	task  string
+	files []string
+}
+
+func (e scopeViolationError) Error() string {
+	return e.task + ": " + strings.Join(e.files, ", ")
+}
+
+type setupScriptChangedError struct {
+	files []string
+}
+
+func (e setupScriptChangedError) Error() string {
+	return strings.Join(e.files, ", ")
+}
+
+// checkWorkerIntegrationGuards validates declared ScopePaths (always) and
+// worktree setup script modifications (when auto-integrating without human
+// confirmation) against the actual Git changes in a worker checkout.
+func checkWorkerIntegrationGuards(ctx context.Context, target, worker git.Checkout, base, taskID string, scopePaths []string, checkSetup bool) error {
+	if len(scopePaths) == 0 && !checkSetup {
+		return nil
+	}
+	effectiveBase := base
+	if effectiveBase == "" {
+		effectiveBase = git.MergeBase(ctx, target.Path, target.Branch, worker.Branch)
+	}
+	changed, err := git.ChangedPaths(ctx, worker.Path, effectiveBase)
+	if err != nil {
+		return err
+	}
+	if bad := git.OutOfScopePaths(changed, scopePaths); len(bad) > 0 {
+		return scopeViolationError{task: taskID, files: bad}
+	}
+	if checkSetup {
+		if touched := git.TouchesSetupScripts(changed); len(touched) > 0 {
+			return setupScriptChangedError{files: touched}
+		}
+	}
+	return nil
+}
+
+func (a *App) formatIntegrationGuardError(err error) (string, string, bool) {
+	var scopeErr scopeViolationError
+	if errors.As(err, &scopeErr) {
+		return "failed", a.tf("flow.scopeViolation", map[string]any{
+			"task":  scopeErr.task,
+			"files": strings.Join(scopeErr.files, ", "),
+		}), true
+	}
+	var setupErr setupScriptChangedError
+	if errors.As(err, &setupErr) {
+		return "integrate", a.tf("flow.setupScriptChanged", map[string]any{
+			"files": strings.Join(setupErr.files, ", "),
+		}), true
+	}
+	return "", "", false
+}
 
 // Keep previews, retries and approved resolutions scoped to the incoming
 // branch even if an earlier task in the array is still unfinished.
@@ -52,11 +113,16 @@ func (a *App) integrateReady(f *config.Flow, wave []int) bool {
 		}
 		root, ctx := repo.Path, a.flowCtx()
 		base := step.WorkerBase
+		taskID := workerID(f, i)
+		scopePaths := slices.Clone(f.Tasks[i-firstTask].ScopePaths)
 		f.State = "merging"
 		a.flowTransition(f)
 		go func() {
 			var stat, diff string
 			err := target.Validate(ctx, root)
+			if err == nil {
+				err = checkWorkerIntegrationGuards(ctx, target, worker, base, taskID, scopePaths, true)
+			}
 			if err == nil {
 				before := git.HeadSHA(ctx, target.Path)
 				// Workers leave edits uncommitted. Use the same validated local
@@ -74,12 +140,17 @@ func (a *App) integrateReady(f *config.Flow, wave []int) bool {
 					return
 				}
 				if err != nil {
-					f.IntegrationTask = workerID(f, i)
+					f.IntegrationTask = taskID
 					f.Phase = "integrate"
-					f.Error = err.Error()
-					state := "failed"
-					if errors.Is(err, git.ErrIntegrationConflict) {
-						state = "conflict"
+					state, msg, guarded := a.formatIntegrationGuardError(err)
+					if guarded {
+						f.Error = msg
+					} else {
+						f.Error = err.Error()
+						state = "failed"
+						if errors.Is(err, git.ErrIntegrationConflict) {
+							state = "conflict"
+						}
 					}
 					a.pauseFlow(f, state)
 					return
@@ -103,27 +174,35 @@ func (a *App) finishBatch(f *config.Flow) {
 	f.State = "integrate"
 	if f.Autonomy == config.AutonomyAutoIntegrate && f.Phase == "build" &&
 		f.Advice == "" && f.ToolPlan == "" && !a.flowBusy(f) {
-		a.integrateApproved(f, "")
+		a.integrateApprovedMode(f, "", true)
 		return
 	}
 	a.flowTransition(f)
 }
 
 func (a *App) integrateApproved(f *config.Flow, approvedHead string) {
+	a.integrateApprovedMode(f, approvedHead, false)
+}
+
+func (a *App) integrateApprovedMode(f *config.Flow, approvedHead string, auto bool) {
 	if f.Autonomy == config.AutonomyAutoIntegrate && a.budgetReached(f) {
 		// Resume at the manual gate. Never replay a finished turn or its grant.
 		f.State, f.Phase, f.Error = "paused", f.State, a.t("flow.budgetHit")
 		a.flowTransition(f)
 		return
 	}
-	a.integrateBatch(f, approvedHead, nil)
+	a.integrateBatchMode(f, approvedHead, nil, auto)
 }
 
 func (a *App) integrateFlow(f *config.Flow) {
-	a.integrateBatch(f, "", nil)
+	a.integrateBatchMode(f, "", nil, false)
 }
 
 func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *git.MergePreview) {
+	a.integrateBatchMode(f, approvedHead, resolution, false)
+}
+
+func (a *App) integrateBatchMode(f *config.Flow, approvedHead string, resolution *git.MergePreview, auto bool) {
 	if a.flowBusy(f) || f.Archived {
 		return
 	}
@@ -143,6 +222,8 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 	target := a.flowCheckout(f, 0)
 	var workers []git.Checkout
 	var workerSteps []int
+	var workerIDs []string
+	var workerScopes [][]string
 	var bases []string
 	wave := integrationWorkers(f)
 	if f.State == "checkpoint" {
@@ -160,6 +241,12 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 			}
 			workers = append(workers, a.flowCheckout(f, i))
 			workerSteps = append(workerSteps, i)
+			workerIDs = append(workerIDs, workerID(f, i))
+			var scopes []string
+			if i >= firstTask {
+				scopes = slices.Clone(f.Tasks[i-firstTask].ScopePaths)
+			}
+			workerScopes = append(workerScopes, scopes)
 			bases = append(bases, stepAt(f, i).WorkerBase)
 		}
 		if len(workers) == 0 {
@@ -192,6 +279,13 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				}
 			})
 			return
+		}
+		if err == nil && workers != nil && resolution == nil {
+			for n, w := range workers {
+				if err = checkWorkerIntegrationGuards(ctx, target, w, bases[n], workerIDs[n], workerScopes[n], auto); err != nil {
+					break
+				}
+			}
 		}
 		var before, stat string
 		if err == nil && len(workers) == 1 {
@@ -242,6 +336,11 @@ func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *gi
 				return
 			}
 			if err != nil {
+				if state, msg, guarded := a.formatIntegrationGuardError(err); guarded {
+					f.State, f.Error = state, msg
+					a.flowTransition(f)
+					return
+				}
 				a.flowFailure(f, err)
 				return
 			}

@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "중복 파일 1개",
   "flow.overlapNode": "중복 파일 {count}개",
   "flow.overlapOpenFile": "중복 파일 {file} 보기",
-  "flow.overlapMore": "외 {count}개"
+  "flow.overlapMore": "외 {count}개",
+  "flow.scopeViolation": "작업 {task}이(가) 허용 범위를 벗어난 파일을 수정했습니다: {files}",
+  "flow.setupScriptChanged": "설정 스크립트가 변경되었습니다({files}). 계속하기 전에 검토하고 통합을 확인하세요.",
+  "flow.autonomy": "자율 모드",
+  "flow.autonomyStrict": "배치마다 확인",
+  "flow.autonomyAuto": "충돌 없는 작업 자동 통합",
+  "flow.autonomyHint": "충돌 없는 작업은 자동으로 통합되어 후속 작업을 시작합니다. 충돌, 범위 외 수정, 설정 스크립트 변경 및 최종 반영은 여전히 확인이 필요합니다.",
+  "flow.commandChainHint": "로컬 검사 명령(선택, 줄당 하나. 예: go vet ./...)",
+  "flow.scopePaths": "허용 경로(선택, 쉼표로 구분)",
+  "flow.taskCheck": "작업 검사 명령(선택)"
 }

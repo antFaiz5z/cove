@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "重複ファイル 1 件",
   "flow.overlapNode": "重複ファイル {count} 件",
   "flow.overlapOpenFile": "重複ファイル {file} を確認",
-  "flow.overlapMore": "他 {count} 件"
+  "flow.overlapMore": "他 {count} 件",
+  "flow.scopeViolation": "タスク {task} が許可範囲外のファイルを変更しました: {files}",
+  "flow.setupScriptChanged": "セットアップスクリプトが変更されました（{files}）。続行する前に確認して統合を承認してください。",
+  "flow.autonomy": "自律モード",
+  "flow.autonomyStrict": "バッチごとに確認",
+  "flow.autonomyAuto": "競合なしを自動統合",
+  "flow.autonomyHint": "競合のないタスクは自動で統合され下流を解放します。競合、範囲外の変更、セットアップスクリプトの変更、最終反映には確認が必要です。",
+  "flow.commandChainHint": "ローカル検証コマンド（任意、1行に1つ。例: go vet ./...）",
+  "flow.scopePaths": "許可パス（任意、カンマ区切り）",
+  "flow.taskCheck": "タスク検証コマンド（任意）"
 }

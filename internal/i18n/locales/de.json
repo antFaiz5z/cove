@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "1 überschneidende Datei",
   "flow.overlapNode": "{count} überschneidende Dateien",
   "flow.overlapOpenFile": "Überschneidende Datei {file} prüfen",
-  "flow.overlapMore": "+{count} weitere"
+  "flow.overlapMore": "+{count} weitere",
+  "flow.scopeViolation": "Aufgabe {task} hat Dateien außerhalb des erlaubten Bereichs geändert: {files}",
+  "flow.setupScriptChanged": "Das Setup-Skript wurde geändert ({files}). Bitte Integration vor dem Fortfahren prüfen und bestätigen.",
+  "flow.autonomy": "Autonomie",
+  "flow.autonomyStrict": "Jeden Batch bestätigen",
+  "flow.autonomyAuto": "Saubere Aufgaben automatisch integrieren",
+  "flow.autonomyHint": "Saubere Aufgaben werden automatisch integriert und schalten Folgeaufgaben frei. Konflikte, Bereichsüberschreitungen, Änderungen an Setup-Skripten und die finale Übernahme erfordern weiterhin eine Bestätigung.",
+  "flow.commandChainHint": "Optionale lokale Prüfkommandos, eines pro Zeile (z. B. go vet ./...)",
+  "flow.scopePaths": "Erlaubte Pfade (optional, kommagetrennt)",
+  "flow.taskCheck": "Aufgaben-Prüfkommando (optional)"
 }

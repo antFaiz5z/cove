@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "1 个重叠文件",
   "flow.overlapNode": "{count} 个重叠文件",
   "flow.overlapOpenFile": "查看重叠文件 {file}",
-  "flow.overlapMore": "另有 {count} 个"
+  "flow.overlapMore": "另有 {count} 个",
+  "flow.scopeViolation": "任务 {task} 修改了允许范围之外的文件：{files}",
+  "flow.setupScriptChanged": "检测到初始化脚本变更（{files}），请审查并手动确认集成后再继续。",
+  "flow.autonomy": "自治模式",
+  "flow.autonomyStrict": "逐批确认",
+  "flow.autonomyAuto": "无冲突自动集成",
+  "flow.autonomyHint": "无冲突任务会自动集成并解锁下游。合并冲突、越界修改、初始化脚本变更及最终交付仍需人工确认。",
+  "flow.commandChainHint": "可选本地检查命令，每行一条（如 go vet ./...）",
+  "flow.scopePaths": "允许修改的路径（可选，逗号分隔）",
+  "flow.taskCheck": "任务自检命令（可选）"
 }

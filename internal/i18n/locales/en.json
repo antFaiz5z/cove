@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "1 overlapping file",
   "flow.overlapNode": "{count} overlapping files",
   "flow.overlapOpenFile": "Inspect overlapping file {file}",
-  "flow.overlapMore": "+{count} more"
+  "flow.overlapMore": "+{count} more",
+  "flow.scopeViolation": "Task {task} modified files outside its allowed scope: {files}",
+  "flow.setupScriptChanged": "Setup script changed ({files}). Review and confirm integration before continuing.",
+  "flow.autonomy": "Autonomy",
+  "flow.autonomyStrict": "Confirm each batch",
+  "flow.autonomyAuto": "Auto-integrate clean tasks",
+  "flow.autonomyHint": "Clean tasks integrate and unlock downstream work automatically. Conflicts, scope violations, setup script changes, and final delivery still require confirmation.",
+  "flow.commandChainHint": "Optional local check commands, one per line (e.g. go vet ./...)",
+  "flow.scopePaths": "Allowed paths (optional, comma-separated)",
+  "flow.taskCheck": "Task check command (optional)"
 }

@@ -452,6 +452,10 @@ func listBranches(ctx context.Context, root, base string) []string {
 	return res
 }
 
+// SetupScriptPaths lists repository-relative scripts executed when worktree
+// setup is enabled. Keep CreateWorktree and orchestration guards in sync.
+var SetupScriptPaths = []string{".cove/setup.sh", ".orca/setup.sh", "setup.sh"}
+
 // CreateWorktree creates an isolated Git worktree on a new branch forked from
 // baseBranch, optionally symlinks .env files and executes setup.sh. If the
 // requested branch or worktree directory already exists, it picks a unique
@@ -501,7 +505,7 @@ func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBra
 			}
 		}
 
-		for _, scriptRel := range []string{".cove/setup.sh", ".orca/setup.sh", "setup.sh"} {
+		for _, scriptRel := range SetupScriptPaths {
 			script := filepath.Join(finalWt, scriptRel)
 			if st, err := os.Stat(script); err == nil && !st.IsDir() {
 				setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)

@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "1 fichier en chevauchement",
   "flow.overlapNode": "{count} fichiers en chevauchement",
   "flow.overlapOpenFile": "Examiner le fichier en chevauchement {file}",
-  "flow.overlapMore": "+{count} de plus"
+  "flow.overlapMore": "+{count} de plus",
+  "flow.scopeViolation": "La tâche {task} a modifié des fichiers hors de son périmètre autorisé : {files}",
+  "flow.setupScriptChanged": "Le script d'initialisation a été modifié ({files}). Vérifiez et confirmez l'intégration avant de continuer.",
+  "flow.autonomy": "Autonomie",
+  "flow.autonomyStrict": "Confirmer chaque lot",
+  "flow.autonomyAuto": "Auto-intégrer les tâches propres",
+  "flow.autonomyHint": "Les tâches propres s'intègrent et débloquent les tâches suivantes automatiquement. Les conflits, modifications hors périmètre, modifications du script d'initialisation et la livraison finale exigent toujours une confirmation.",
+  "flow.commandChainHint": "Commandes de vérification locale facultatives, une par ligne (ex. go vet ./...)",
+  "flow.scopePaths": "Chemins autorisés (facultatif, séparés par des virgules)",
+  "flow.taskCheck": "Commande de vérification de tâche (facultatif)"
 }

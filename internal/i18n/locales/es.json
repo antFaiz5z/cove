@@ -1350,5 +1350,14 @@
   "flow.overlapNodeOne": "1 archivo superpuesto",
   "flow.overlapNode": "{count} archivos superpuestos",
   "flow.overlapOpenFile": "Inspeccionar archivo superpuesto {file}",
-  "flow.overlapMore": "+{count} más"
+  "flow.overlapMore": "+{count} más",
+  "flow.scopeViolation": "La tarea {task} modificó archivos fuera del alcance permitido: {files}",
+  "flow.setupScriptChanged": "El script de configuración cambió ({files}). Revisa y confirma la integración antes de continuar.",
+  "flow.autonomy": "Autonomía",
+  "flow.autonomyStrict": "Confirmar cada lote",
+  "flow.autonomyAuto": "Auto-integrar tareas limpias",
+  "flow.autonomyHint": "Las tareas limpias se integran y desbloquean las dependencias automáticamente. Los conflictos, cambios fuera de alcance, cambios en scripts de configuración y la entrega final siguen requiriendo confirmación.",
+  "flow.commandChainHint": "Comandos de verificación local opcionales, uno por línea (p. ej. go vet ./...)",
+  "flow.scopePaths": "Rutas permitidas (opcional, separadas por comas)",
+  "flow.taskCheck": "Comando de verificación de tarea (opcional)"
 }

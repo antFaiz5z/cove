@@ -188,3 +188,77 @@ func TestIntegrationConflictRetry(t *testing.T) {
 		t.Fatal("missing worker commit")
 	}
 }
+
+func TestChangedPathsTouchesSetupAndScopePaths(t *testing.T) {
+	ctx := t.Context()
+	root := initSyntheticRepo(t)
+	base := HeadSHA(ctx, root)
+	b, wt, _, err := CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "worker"), "task-scope", "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b
+	// Committed file + staged/unstaged file + untracked file + setup script.
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(wt, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("pkg/api/handler.go", "package api\n")
+	if _, err := runGit(ctx, wt, "add", "pkg/api/handler.go"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, wt, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "-m", "add handler"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite("pkg/api/util.go", "package api\n")
+	if _, err := runGit(ctx, wt, "add", "pkg/api/util.go"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(".cove/setup.sh", "#!/bin/sh\necho hi\n")
+	mustWrite("other/outside.txt", "outside\n")
+
+	changed, err := ChangedPaths(ctx, wt, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanged := []string{".cove/setup.sh", "other/outside.txt", "pkg/api/handler.go", "pkg/api/util.go"}
+	if len(changed) != len(wantChanged) {
+		t.Fatalf("ChangedPaths = %v, want %v", changed, wantChanged)
+	}
+	for i := range wantChanged {
+		if changed[i] != wantChanged[i] {
+			t.Fatalf("ChangedPaths[%d] = %q, want %q (all=%v)", i, changed[i], wantChanged[i], changed)
+		}
+	}
+
+	touched := TouchesSetupScripts(changed)
+	if len(touched) != 1 || touched[0] != ".cove/setup.sh" {
+		t.Fatalf("TouchesSetupScripts = %v, want [.cove/setup.sh]", touched)
+	}
+	if got := TouchesSetupScripts([]string{"Setup.sh", "README.md"}); len(got) != 1 || got[0] != "Setup.sh" {
+		t.Fatalf("TouchesSetupScripts case-insensitive = %v", got)
+	}
+
+	if got := OutOfScopePaths(changed, nil); len(got) != 0 {
+		t.Fatalf("empty scope should allow all, got %v", got)
+	}
+	got := OutOfScopePaths(changed, []string{"pkg/api/", "./other/*.txt"})
+	if len(got) != 1 || got[0] != ".cove/setup.sh" {
+		t.Fatalf("OutOfScopePaths = %v, want [.cove/setup.sh]", got)
+	}
+	if got := OutOfScopePaths([]string{"pkg/api/sub/file.go", "pkg/api2/file.go"}, []string{"pkg/api"}); len(got) != 1 || got[0] != "pkg/api2/file.go" {
+		t.Fatalf("directory boundary failed: %v", got)
+	}
+	if got := OutOfScopePaths([]string{"pkg/api/sub/file.go"}, []string{"pkg/api/**"}); len(got) != 0 {
+		t.Fatalf("glob ** failed: %v", got)
+	}
+	if got := OutOfScopePaths([]string{"secret.txt"}, []string{"../secret.txt"}); len(got) != 1 {
+		t.Fatalf("parent traversal scope must never match: %v", got)
+	}
+}

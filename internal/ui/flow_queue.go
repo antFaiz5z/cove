@@ -216,6 +216,19 @@ func (a *App) workerSlots(f *config.Flow) int {
 	return min(slots, available)
 }
 
+// allowFlowWorktreeSetup disables repository setup scripts for downstream
+// checkouts auto-dispatched from unreviewed commits under auto_integrate so
+// upstream worker edits cannot execute arbitrary shell commands unattended.
+func allowFlowWorktreeSetup(runSetup bool, autonomy, baseSHA, startSHA string) bool {
+	if !runSetup {
+		return false
+	}
+	if autonomy == config.AutonomyAutoIntegrate && (baseSHA == "" || startSHA != baseSHA) {
+		return false
+	}
+	return true
+}
+
 // A previous validation can return after pause and immediate resume.
 func (a *App) beginFlowLaunch(s *config.FlowStep) *int {
 	s.Running = true
@@ -285,6 +298,7 @@ func (a *App) scheduleBatch(f *config.Flow) {
 			continue
 		}
 		root, setup := repo.Path, a.RunSetupScript
+		autonomy, baseSHA := f.Autonomy, f.BaseSHA
 		slots--
 		ticket := a.beginFlowLaunch(s)
 		ctx := a.flowCtx()
@@ -294,7 +308,8 @@ func (a *App) scheduleBatch(f *config.Flow) {
 			if needsCreate {
 				start, err = leadTree.CleanHead(ctx)
 				if err == nil {
-					tree.Branch, tree.Path, _, err = git.CreateWorktree(ctx, root, tree.Path, tree.Branch, start, setup)
+					runSetup := allowFlowWorktreeSetup(setup, autonomy, baseSHA, start)
+					tree.Branch, tree.Path, _, err = git.CreateWorktree(ctx, root, tree.Path, tree.Branch, start, runSetup)
 				}
 			}
 			if err == nil {

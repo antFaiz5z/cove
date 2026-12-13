@@ -14,10 +14,22 @@ import (
 
 // Editing operates on a separate draft so cancelling never changes the saved graph.
 type planRow struct {
-	id    string
-	title *ui.Signal[string]
-	role  config.AgentRole
-	deps  []string
+	id           string
+	title        *ui.Signal[string]
+	role         config.AgentRole
+	deps         []string
+	scopePaths   *ui.Signal[string]
+	checkCommand *ui.Signal[string]
+}
+
+func parseScopePaths(raw string) []string {
+	var out []string
+	for part := range strings.FieldsFuncSeq(raw, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }) {
+		if s := strings.TrimSpace(part); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func pausedPlan(f *config.Flow) bool {
@@ -50,7 +62,14 @@ func (a *App) editPlan(f *config.Flow) {
 func (a *App) preparePlan(f *config.Flow) {
 	a.flow.plan = nil
 	for _, task := range f.Tasks {
-		a.flow.plan = append(a.flow.plan, planRow{task.ID, ui.NewSignal(task.Title), task.Role, slices.Clone(task.DependsOn)})
+		a.flow.plan = append(a.flow.plan, planRow{
+			id:           task.ID,
+			title:        ui.NewSignal(task.Title),
+			role:         task.Role,
+			deps:         slices.Clone(task.DependsOn),
+			scopePaths:   ui.NewSignal(strings.Join(task.ScopePaths, ", ")),
+			checkCommand: ui.NewSignal(task.CheckCommand),
+		})
 	}
 	if len(a.flow.plan) == 0 {
 		a.addPlanTask(f)
@@ -75,7 +94,13 @@ func (w *flowWorkspace) addTask(f *config.Flow) {
 			if workers := confirmedWorkers(f); len(workers) > 0 {
 				role = workers[0].Role
 			}
-			w.plan = append(w.plan, planRow{id, ui.NewSignal(""), role, nil})
+			w.plan = append(w.plan, planRow{
+				id:           id,
+				title:        ui.NewSignal(""),
+				role:         role,
+				scopePaths:   ui.NewSignal(""),
+				checkCommand: ui.NewSignal(""),
+			})
 			return
 		}
 	}
@@ -133,8 +158,14 @@ func (a *App) savePlan(f *config.Flow) bool {
 			step.Hold = "paused"
 		}
 		tasks = append(tasks, config.FlowTask{ID: row.id, Title: strings.TrimSpace(row.title.Peek()), Role: row.role.Clone(), DependsOn: slices.Clone(row.deps), Step: step})
-		if j := ownerIndex(f, row.id); j >= firstTask {
+		if row.scopePaths != nil {
+			tasks[i].ScopePaths = parseScopePaths(row.scopePaths.Peek())
+		} else if j := ownerIndex(f, row.id); j >= firstTask {
 			tasks[i].ScopePaths = slices.Clone(f.Tasks[j-firstTask].ScopePaths)
+		}
+		if row.checkCommand != nil {
+			tasks[i].CheckCommand = strings.TrimSpace(row.checkCommand.Peek())
+		} else if j := ownerIndex(f, row.id); j >= firstTask {
 			tasks[i].CheckCommand = f.Tasks[j-firstTask].CheckCommand
 		}
 	}
@@ -191,6 +222,12 @@ func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
 			if i < locked {
 				flowLabel(p, row.id+" · "+row.title.Peek())
 				agentCaption(p, a.t("flow.prepared")+" · "+a.t("flow."+flowStepState(f, firstTask+i)))
+				if len(f.Tasks[i].ScopePaths) > 0 {
+					agentCaption(p, strings.Join(f.Tasks[i].ScopePaths, ", "))
+				}
+				if f.Tasks[i].CheckCommand != "" {
+					agentCaption(p, f.Tasks[i].CheckCommand)
+				}
 				return
 			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
@@ -233,6 +270,20 @@ func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
 					})
 				})
 			})
+			if row.scopePaths != nil || row.checkCommand != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					if row.scopePaths != nil {
+						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							components.TextField(p, key+"-scope", row.scopePaths, a.t("flow.scopePaths"))
+						})
+					}
+					if row.checkCommand != nil {
+						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							components.TextField(p, key+"-check", row.checkCommand, a.t("flow.taskCheck"))
+						})
+					}
+				})
+			}
 		})
 	}
 }
@@ -282,11 +333,31 @@ func (a *App) renderRunOptions(p components.Palette, f *config.Flow) {
 			budgets = append(budgets, flowOption{fmt.Sprint(n * 1000), fmt.Sprint(n) + "k"})
 		}
 		a.flowPicker(p, "flow-budget", fmt.Sprint(f.TokenBudget), budgets, func(id string) { fmt.Sscan(id, &f.TokenBudget); changed() })
+		ui.Box().Style(s.Grow(1))
+		flowLabel(p, a.t("flow.autonomy"))
+		autonomy := f.Autonomy
+		if autonomy != config.AutonomyAutoIntegrate {
+			autonomy = config.AutonomyStrict
+		}
+		autonomies := []flowOption{
+			{config.AutonomyStrict, a.t("flow.autonomyStrict")},
+			{config.AutonomyAutoIntegrate, a.t("flow.autonomyAuto")},
+		}
+		a.flowPicker(p, "flow-autonomy", autonomy, autonomies, func(v string) {
+			if v != config.AutonomyAutoIntegrate {
+				v = config.AutonomyStrict
+			}
+			f.Autonomy = v
+			changed()
+		})
 	})
 	if f.TokenBudget > 0 {
 		ui.Text(a.t("flow.budgetHint")).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
 	}
 	if f.Fallback != "" {
 		ui.Text(a.t("flow.backupHint")).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
+	}
+	if f.Autonomy == config.AutonomyAutoIntegrate {
+		ui.Text(a.t("flow.autonomyHint")).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
 	}
 }
