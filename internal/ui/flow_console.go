@@ -240,7 +240,7 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 					return
 				}
 				if th == nil {
-					ui.Text(a.memberEmptyCopy(f, i)).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
+					components.CompactEmptyState(p, icons.fileCode, a.memberEmptyCopy(f, i), "")
 					return
 				}
 				// Keep Changes tab independent of chatRev so streaming tokens never
@@ -252,7 +252,7 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 				return
 			}
 			if th == nil {
-				ui.Text(a.memberEmptyCopy(f, i)).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
+				components.CompactEmptyState(p, icons.chatIcon, a.memberEmptyCopy(f, i), "")
 				return
 			}
 			ui.Dynamic(func() {
@@ -425,7 +425,7 @@ func (a *App) renderMemberFiles(p components.Palette, th *Thread, scope string) 
 		}
 	}
 	if len(files) == 0 {
-		agentCaption(p, a.t("diff.emptyTitle"))
+		components.CompactEmptyState(p, icons.fileCode, a.t("diff.emptyTitle"), "")
 		return
 	}
 	renderFlowFiles(p, scope, a.flowDiffSelected(scope), files)

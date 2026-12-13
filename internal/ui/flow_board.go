@@ -481,17 +481,23 @@ func (a *App) renderBoard(p components.Palette) {
 					visible = append(visible, f)
 				}
 			}
+			filtered := w.filter != "" || w.project != "" || q != ""
 			if w.list || w.filter == "cancelled" || w.filter == "archived" {
+				if len(visible) == 0 {
+					a.renderFlowEmptyState(p, filtered)
+					return
+				}
 				ui.ScrollView().Key("flow-results").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 20, 18, 20), s.Align(s.Center)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(960), s.Gap(8)).Children(func() {
 						for _, f := range visible {
 							a.renderFlowCard(p, f, true)
 						}
-						if len(visible) == 0 {
-							ui.Text(a.t("flow.empty")).Style(s.TextColor(p.TextMuted), s.FontSize(13), s.Padding(24, 0))
-						}
 					})
 				})
+				return
+			}
+			if len(visible) == 0 && filtered {
+				a.renderFlowEmptyState(p, true)
 				return
 			}
 			// Bucket column count via DynamicOn so pixel-by-pixel window resizing does not
@@ -550,10 +556,34 @@ func (a *App) renderLane(p components.Palette, n, cols int, items []*config.Flow
 					if n == 0 && len(a.flow.runs) == 0 {
 						label = "startHint"
 					}
-					ui.Text(a.t("flow."+label)).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Padding(10), s.Width(s.Fill))
+					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(96), s.Justify(s.Center), s.Align(s.Center), s.Padding(16, 12)).Children(func() {
+						ui.Text(a.t("flow."+label)).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.TextAlign(s.Center), s.Width(s.Fill))
+					})
 				}
 			})
 		})
+	})
+}
+
+func (a *App) renderFlowEmptyState(p components.Palette, filtered bool) {
+	w := &a.flow
+	icon := graphIcon
+	subtitle := a.t("flow.startHint")
+	if filtered {
+		icon = icons.search
+		subtitle = ""
+	}
+	components.EmptyState(p, "flow-empty-state", icon, a.t("flow.empty"), subtitle, func() {
+		if filtered {
+			components.SecondaryButton(p, a.t("flow.clear"), icons.closeX).Key("flow-empty-clear").OnClick(func() {
+				w.filter = ""
+				w.project = ""
+				w.search.Set("")
+				bumpSig(a.sig.flowRev)
+			})
+			return
+		}
+		components.PrimaryButton(p, a.t("flow.new"), icons.plus).Key("flow-empty-new").OnClick(func() { a.editFlow(nil, nil) })
 	})
 }
 

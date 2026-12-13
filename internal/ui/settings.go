@@ -231,9 +231,11 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 							}
 
 							if !matchedAny && q != "" {
-								ui.Column().Style(s.Width(s.Fill), s.Padding(40, 0), s.Align(s.Center)).Children(func() {
-									ui.Text(a.t("settings.noResults")).Style(s.FontSize(13), s.TextColor(pal.TextMuted))
-								})
+								components.EmptyState(pal, "settings-no-results", icons.search, a.t("settings.noResults"), "", func() {
+									components.SecondaryButton(pal, a.t("flow.clear"), icons.closeX).Key("settings-clear-search").OnClick(func() {
+										a.sig.settingsSearch.Set("")
+									})
+								}).Style(s.Padding(48, 24))
 							}
 						})
 					})

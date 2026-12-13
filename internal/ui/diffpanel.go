@@ -124,10 +124,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				}
 				cur := a.activeDiffPanelFile()
 				if t == nil || cur == nil {
-					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
-						ui.Text(a.t("diff.emptyTitle")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-						ui.Text(a.t("diff.emptySubtitle")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
+					components.EmptyState(pal, "diff-empty", icons.fileCode, a.t("diff.emptyTitle"), a.t("diff.emptySubtitle"), nil).Style(s.Padding(24, 20, 40, 20))
 					return
 				}
 

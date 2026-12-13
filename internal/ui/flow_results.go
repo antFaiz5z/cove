@@ -136,12 +136,12 @@ func (a *App) renderResultRow(p components.Palette, key, label, report string, p
 
 func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string) {
 	if f.BaseSHA == "" || f.Reviewed == "" {
-		agentCaption(p, a.t("flow.noReview"))
+		components.CompactEmptyState(p, icons.fileCode, a.t("flow.noReview"), "")
 		return
 	}
 	repo := a.repoByID(f.RepoID)
 	if repo == nil || repo.IsDemo {
-		agentCaption(p, a.t("flow.repoRequired"))
+		components.CompactEmptyState(p, icons.folder, a.t("flow.repoRequired"), "")
 		return
 	}
 	root, base, reviewed := repo.Path, f.BaseSHA, f.Reviewed
@@ -193,7 +193,7 @@ func (a *App) renderFlowDiff(p components.Palette, f *config.Flow, scope string)
 			return
 		}
 		if len(res.files) == 0 {
-			agentCaption(p, a.t("diff.emptyTitle"))
+			components.CompactEmptyState(p, icons.fileCode, a.t("diff.emptyTitle"), "")
 			return
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {

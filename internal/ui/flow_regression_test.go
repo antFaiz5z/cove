@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"cove/internal/components"
 	"cove/internal/config"
@@ -868,5 +869,86 @@ func TestFlowStateBadgeSemanticColors(t *testing.T) {
 	}
 	if got := flowStateColor(p, "ciPass"); got != p.Success {
 		t.Errorf("flowStateColor(ciPass) = %v, want Success", got)
+	}
+}
+
+func TestFlowListAndFilteredEmptyState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-zh", false, "zh-Hans"},
+		{"dark-zh", true, "zh-Hans"},
+		{"light-en", false, "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			a.flow.runs = nil
+			a.goFlow("center")
+			tt.Frame()
+			if err := tt.Click(a.t("flow.list")); err != nil {
+				t.Fatalf("switch to list view: %v", err)
+			}
+			tt.Advance(250 * time.Millisecond)
+			if !tt.HasText(a.t("flow.empty")) || !tt.HasText(a.t("flow.startHint")) {
+				t.Fatalf("expected centered empty state title and hint in list view")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "flow-list-empty-"+tc.name+".png"), tt.Image())
+			}
+			// Verify filtered zero-result state offers Clear filters and restores unfiltered state.
+			a.flow.search.Set("nonexistent-workflow")
+			tt.Advance(250 * time.Millisecond)
+			if !tt.HasText(a.t("flow.clear")) {
+				t.Fatalf("expected clear filters action in filtered empty state")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "flow-filtered-empty-"+tc.name+".png"), tt.Image())
+			}
+			if err := tt.Click(a.t("flow.clear")); err != nil {
+				t.Fatalf("click clear filters: %v", err)
+			}
+			tt.Frame()
+			if a.flow.search.Peek() != "" {
+				t.Fatalf("expected search cleared, got %q", a.flow.search.Peek())
+			}
+		})
+	}
+}
+
+func TestSettingsNoResultsClearAndFlowEditorNoReposEmptyState(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	// 1. Settings search no-results empty state offers one-click Clear filters.
+	a.OpenSettings()
+	a.sig.settingsSearch.Set("no-such-setting-xyz")
+	tt.Frame()
+	if !tt.HasText(a.t("settings.noResults")) || !tt.HasText(a.t("flow.clear")) {
+		t.Fatal("expected settings no-results empty state with clear button")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-empty-zh.png"), tt.Image())
+	}
+	if err := tt.Click(a.t("flow.clear")); err != nil {
+		t.Fatalf("click settings clear search: %v", err)
+	}
+	tt.Frame()
+	if a.sig.settingsSearch.Peek() != "" {
+		t.Fatalf("expected settings search cleared, got %q", a.sig.settingsSearch.Peek())
+	}
+	a.closeSettings()
+
+	// 2. Flow editor with no local Git repos shows a clean centered repo-setup card instead of an unsubmittable form.
+	a.Repos = nil
+	a.editFlow(nil, nil)
+	tt.Frame()
+	if !tt.HasText(a.t("flow.repoRequired")) || !tt.HasText(a.t("sidebar.addRepoTitle")) {
+		t.Fatal("expected flow editor no-repo empty state")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "flow-editor-norepos-zh.png"), tt.Image())
 	}
 }

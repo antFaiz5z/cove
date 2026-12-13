@@ -55,7 +55,8 @@ func (a *App) renderAgents(p components.Palette) {
 					toggle()
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Padding(14, 10, 8, 10), s.Align(s.Center)).Children(func() {
-					components.Segmented(p, lib.tab, true, labels...)
+					// Keep stretch=false so uneven CJK/Latin tab labels like "我的 Agent" never truncate.
+					components.Segmented(p, lib.tab, false, labels...)
 				})
 				ui.DynamicOn(lib.tab.Get, func(tab int) {
 					ui.ScrollView().Key("agents-nav-"+strconv.Itoa(tab)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 16, 10), s.Gap(3)).Children(func() {
@@ -182,6 +183,12 @@ func (a *App) renderAgentList(p components.Palette, tab int) {
 			item("preset-"+key, a.t("flow."+key), Provider(a.presetRole().Provider), selected.ID == key, func() { lib.roleID = key })
 		}
 	case agentsTeam:
+		if len(a.flow.runs) == 0 {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center)).Children(func() {
+				ui.Text(a.t("flow.empty")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.TextAlign(s.Center))
+			})
+			return
+		}
 		section(a.t("agents.byFlow"))
 		current := a.libraryTeam()
 		for _, f := range a.flow.runs {
@@ -364,12 +371,9 @@ func (a *App) libraryTeam() *config.Flow {
 
 func (a *App) renderTeam(p components.Palette, f *config.Flow, editing *ui.Signal[bool]) {
 	if f == nil {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(84, 0), s.Align(s.Center), s.Gap(14)).Children(func() {
-			ui.Icon(icons.split).Style(s.FontSize(34), s.TextColor(p.TextMuted))
-			flowLabel(p, a.t("flow.empty"))
-			agentCaption(p, a.t("flow.startHint"))
-			components.PrimaryButton(p, a.t("flow.new"), icons.plus).OnClick(func() { a.editFlow(nil, nil) })
-		})
+		components.EmptyState(p, "agents-team-empty", graphIcon, a.t("flow.empty"), a.t("flow.startHint"), func() {
+			components.PrimaryButton(p, a.t("flow.new"), icons.plus).Key("agents-team-new").OnClick(func() { a.editFlow(nil, nil) })
+		}).Style(s.Padding(96, 24, 48, 24))
 		return
 	}
 	state := a.flowStatus(f)

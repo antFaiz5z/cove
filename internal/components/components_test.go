@@ -407,3 +407,28 @@ func TestDangerButtonAndSegmentedOptions(t *testing.T) {
 	tester.Advance(220 * time.Millisecond)
 	checkCleanSignals(t, tester)
 }
+
+func TestEmptyStatePrimitives(t *testing.T) {
+	clicked := false
+	pal := NewPalette(false)
+	tester := ui.NewTester(func() {
+		ui.Current().SetTheme(UITheme(pal))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			EmptyState(pal, "empty-main", nil, "Nothing here", "Create an item to begin.", func() {
+				PrimaryButton(pal, "Create item", nil).OnClick(func() { clicked = true })
+			})
+			CompactEmptyState(pal, nil, "No files changed", "Edits appear here.")
+		})
+	}, 480, 400)
+
+	if !tester.HasText("Nothing here") || !tester.HasText("Create an item to begin.") || !tester.HasText("No files changed") {
+		t.Fatal("expected EmptyState and CompactEmptyState texts to render")
+	}
+	if err := tester.Click("Create item"); err != nil {
+		t.Fatalf("click empty state CTA: %v", err)
+	}
+	if !clicked {
+		t.Fatal("expected empty state CTA handler to run")
+	}
+	checkCleanSignals(t, tester)
+}

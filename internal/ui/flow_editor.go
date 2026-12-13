@@ -390,33 +390,43 @@ func (a *App) renderFlowEditor(p components.Palette) {
 			repos = append(repos, flowOption{r.ID, r.Name})
 		}
 	}
-	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-		if len(repos) == 0 {
-			ui.Text(a.t("flow.repoRequired")).Style(s.FontSize(13), s.TextColor(p.Warning))
-			components.SecondaryButton(p, a.t("sidebar.addRepoTitle"), icons.folder).OnClick(func() { a.goFlow(""); a.addLocalRepoDialog() })
-			return
-		}
-		a.flowPicker(p, "flow-repo", d.RepoID, repos, func(id string) {
-			if id != d.RepoID {
-				d.Source = ""
-				w.check.Set("")
-			}
-			d.RepoID = id
-			if repo := a.repoByID(id); repo != nil {
-				d.Base = a.preferredBaseBranch(*repo)
-			} else {
-				d.Base = ""
-			}
-			bumpSig(a.sig.flowRev)
+	if len(repos) == 0 {
+		components.Inset(p).Key("flow-no-repos").Style(s.Padding(12, 14), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+				ui.Box().Style(
+					s.Width(32), s.Height(32), s.Radius(8),
+					s.Background(p.WarningBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+				).Children(func() {
+					ui.Icon(icons.folder).Style(s.FontSize(15), s.TextColor(p.Warning))
+				})
+				ui.Text(a.t("flow.repoRequired")).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+				components.SecondaryButton(p, a.t("sidebar.addRepoTitle"), icons.folder).Key("flow-add-repo").OnClick(func() { a.goFlow(""); a.addLocalRepoDialog() })
+			})
 		})
-		if repo := a.repoByID(d.RepoID); repo != nil {
-			var branches []flowOption
-			for _, b := range a.repoBranches(*repo) {
-				branches = append(branches, flowOption{b, b})
+	} else {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			a.flowPicker(p, "flow-repo", d.RepoID, repos, func(id string) {
+				if id != d.RepoID {
+					d.Source = ""
+					w.check.Set("")
+				}
+				d.RepoID = id
+				if repo := a.repoByID(id); repo != nil {
+					d.Base = a.preferredBaseBranch(*repo)
+				} else {
+					d.Base = ""
+				}
+				bumpSig(a.sig.flowRev)
+			})
+			if repo := a.repoByID(d.RepoID); repo != nil {
+				var branches []flowOption
+				for _, b := range a.repoBranches(*repo) {
+					branches = append(branches, flowOption{b, b})
+				}
+				a.flowPicker(p, "flow-branch", d.Base, branches, func(v string) { d.Base = v; bumpSig(a.sig.flowRev) })
 			}
-			a.flowPicker(p, "flow-branch", d.Base, branches, func(v string) { d.Base = v; bumpSig(a.sig.flowRev) })
-		}
-	})
+		})
+	}
 	flowTextArea(p, "flow-goal", w.prompt, a.t("flow.goal")).OnTextKey(func(k ui.TextKey) bool {
 		if k.Key == ui.KeyEnter && k.Mods&ui.Cmd != 0 {
 			a.submitFlow("build")
