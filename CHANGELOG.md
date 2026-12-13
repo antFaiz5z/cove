@@ -4,6 +4,15 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.30.0-beta.4 (2026-12-13)
+
+Changes since `v0.29.3`.
+
+- fix(flow): reconcile quality verdicts and route repairs to task owners
+- fix(ui): clip overflowing tooltips and bound long flow previews
+- feat(desktop): add multi-agent orchestration and a unified inbox
+- feat(ui): add Chat settings section with hook output toggle (#184)
+
 ## v0.29.3 (2026-12-13)
 
 Changes since `v0.29.2`.
