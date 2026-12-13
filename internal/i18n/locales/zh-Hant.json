@@ -1344,5 +1344,11 @@
   "settings.remote.customApply": "套用",
   "settings.remote.customClear": "清除",
   "settings.remote.customStatusReady": "已設定",
-  "settings.remote.customStatusOff": "未設定"
+  "settings.remote.customStatusOff": "未設定",
+  "flow.overlapBannerOne": "檔案重疊預警：1 個檔案被並行修改",
+  "flow.overlapBanner": "檔案重疊預警：{count} 個檔案被並行修改",
+  "flow.overlapNodeOne": "1 個重疊檔案",
+  "flow.overlapNode": "{count} 個重疊檔案",
+  "flow.overlapOpenFile": "檢視重疊檔案 {file}",
+  "flow.overlapMore": "另有 {count} 個"
 }
