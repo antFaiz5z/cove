@@ -228,10 +228,6 @@ func (a *App) beginFlowLaunch(s *config.FlowStep) *int {
 }
 
 func (a *App) scheduleBatch(f *config.Flow) {
-	a.scheduleReady(f, nil)
-}
-
-func (a *App) scheduleReady(f *config.Flow, deferred []int) {
 	// Siblings can finish during a merge. The merge callback recomputes readiness
 	// before any new checkout can read the lead HEAD.
 	if f.State == "merging" || f.State == "conflict" {
@@ -257,7 +253,7 @@ func (a *App) scheduleReady(f *config.Flow, deferred []int) {
 		return
 	}
 	f.State, f.Error = "build", ""
-	if a.integrateReady(f, wave, deferred) {
+	if a.integrateReady(f, wave) {
 		return
 	}
 	if pendingHelp(f) && f.Advice == "" && !f.Steps[flowPlan].Running {

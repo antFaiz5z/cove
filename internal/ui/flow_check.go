@@ -148,6 +148,7 @@ func (a *App) checkTask(f *config.Flow, i int, th *Thread) {
 				step.Hold, step.Problem = "failed", a.t("confirm.worktreeBusy")
 			case err != nil:
 				step.Result = nil
+				step.Guidance, step.WorkerDiff, task.DiffStat = "", "", ""
 				failure := strings.TrimSpace(command + "\n" + err.Error() + "\n" + output)
 				var exit *exec.ExitError
 				// Only a nonzero exit gets one automatic retry through the normal budget and slot gates.

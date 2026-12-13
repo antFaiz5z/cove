@@ -125,31 +125,6 @@ func mergeWorker(ctx context.Context, target, w Checkout, rev string) error {
 	return nil
 }
 
-// IntegrateClean pins the worker commit without staging anything. Dirty workers
-// remain eligible for the normal batch commit once their siblings finish.
-func IntegrateClean(ctx context.Context, target, worker Checkout) (bool, error) {
-	if err := worker.Validate(ctx, target.Path); err != nil {
-		return false, err
-	}
-	if worker.Branch == target.Branch {
-		return false, fmt.Errorf("duplicate branch: %s", worker.Branch)
-	}
-	rev, err := worker.CleanHead(ctx)
-	if errors.Is(err, errDirtyCheckout) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if _, err = target.CleanHead(ctx); err != nil {
-		return false, err
-	}
-	if err = mergeWorker(ctx, target, worker, rev); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // IntegrationStat describes only the change introduced on the lead checkout.
 func IntegrationStat(ctx context.Context, target Checkout, before string) string {
 	if before == "" {

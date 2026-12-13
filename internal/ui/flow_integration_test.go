@@ -12,7 +12,7 @@ import (
 )
 
 func TestFlowIncrementalIntegration(t *testing.T) {
-	for _, mode := range []string{"clean", "conflict", "strict", "dirty", "simultaneous", "creating"} {
+	for _, mode := range []string{"clean", "conflict", "strict", "uncommitted", "dirty-lead", "simultaneous", "creating"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			runSyntheticGit(t, root, "init", "-b", "main")
@@ -48,9 +48,11 @@ func TestFlowIncrementalIntegration(t *testing.T) {
 					runSyntheticGit(t, dir, "commit", "-m", body)
 				}
 			}
-			write(parent.req.WorktreePath, "parent", mode != "dirty")
+			write(parent.req.WorktreePath, "parent", mode == "clean")
 			if mode == "conflict" {
 				write(lead.Path, "other", true)
+			} else if mode == "dirty-lead" {
+				write(lead.Path, "local", false)
 			}
 			head := func(dir string) string { return runSyntheticGit(t, dir, "rev-parse", "HEAD") }
 			before := head(lead.Path)
@@ -69,18 +71,18 @@ func TestFlowIncrementalIntegration(t *testing.T) {
 				return
 			}
 			frameUntil(t, tt, "integration decision", func() bool { return f.Tasks[1].Step.Done && f.State != "merging" })
-			if mode == "strict" || mode == "dirty" {
-				if f.Tasks[1].Integrated || head(lead.Path) != before || f.Tasks[2].Step.ThreadID != "" {
-					t.Fatal("premature integration")
+			if mode == "strict" || mode == "dirty-lead" {
+				if f.Tasks[1].Integrated || head(lead.Path) != before || f.Tasks[2].Step.ThreadID != "" || head(parent.req.WorktreePath) != before {
+					t.Fatal("premature commit or integration")
 				}
-				finish(sibling)
-				if mode == "dirty" {
-					frameUntil(t, tt, "batch fallback", func() bool { return len(runner) > 0 || f.Error != "" })
-					if !f.Tasks[1].Integrated || len(runner) != 1 {
+				if mode == "dirty-lead" {
+					if f.State != "failed" || f.Error == "" {
 						t.Fatal(f.State, f.Error)
 					}
+					return
 				}
-				if mode == "strict" && f.State != "integrate" {
+				finish(sibling)
+				if f.State != "integrate" || head(parent.req.WorktreePath) != before {
 					t.Fatal(f.State)
 				}
 				return
@@ -114,6 +116,9 @@ func TestFlowIncrementalIntegration(t *testing.T) {
 			}
 			if !f.Tasks[1].Integrated || !f.Tasks[0].Step.Running || f.Tasks[0].Integrated || head(lead.Path) == before {
 				t.Fatal("parent did not advance lead while sibling ran", f.State, f.Error)
+			}
+			if head(parent.req.WorktreePath) == before || !strings.Contains(f.Tasks[1].Step.WorkerDiff, "upstream.txt") {
+				t.Fatal("missing committed worker changes in handoff", f.Tasks[1].Step.WorkerDiff)
 			}
 			if mode == "creating" {
 				if a.flow.launches[&f.Tasks[2].Step] == nil {

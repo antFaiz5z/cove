@@ -148,6 +148,10 @@ func TestFlowTaskCheck(t *testing.T) {
 				tt.Frame()
 			}
 			first := next()
+			task := &f.Tasks[0]
+			task.Step.Guidance = "obsolete guidance"
+			task.Step.WorkerDiff = "obsolete changes"
+			task.DiffStat = "obsolete stat"
 			lead := a.flowCheckout(f, flowPlan).Path
 			if scenario == "budget" {
 				f.TokenBudget = 10
@@ -161,6 +165,9 @@ func TestFlowTaskCheck(t *testing.T) {
 			}
 			finish(first)
 			fix := next()
+			if task.Step.Guidance != "" || task.Step.WorkerDiff != "" || task.DiffStat != "" || strings.Contains(fix.req.Prompt, "obsolete guidance") {
+				t.Fatal("failed check retained stale handoff")
+			}
 			if fix.req.WorktreePath != first.req.WorktreePath || fix.req.ThreadID != first.req.ThreadID || fix.req.WorktreePath == lead || !strings.Contains(fix.req.Prompt, "expected file") || f.Tasks[0].Step.Done || f.Tasks[0].Integrated {
 				t.Fatal("wrong repair", fix.req.Prompt)
 			}

@@ -23,7 +23,7 @@ func integrationWorkers(f *config.Flow) []int {
 	return []int{i}
 }
 
-func (a *App) integrateReady(f *config.Flow, wave, deferred []int) bool {
+func (a *App) integrateReady(f *config.Flow, wave []int) bool {
 	if f.Autonomy != config.AutonomyAutoIntegrate || f.Phase != "build" || len(f.Tasks) == 0 || batchComplete(f) ||
 		f.Advice != "" || f.ToolPlan != "" || pendingHelp(f) || f.Steps[flowPlan].Running || a.integrationBusy(f) {
 		return false
@@ -43,7 +43,7 @@ func (a *App) integrateReady(f *config.Flow, wave, deferred []int) bool {
 	target := a.flowCheckout(f, flowPlan)
 	for _, i := range wave {
 		step := stepAt(f, i)
-		if !step.Done || step.Skipped || step.Running || slices.Contains(deferred, i) {
+		if !step.Done || step.Skipped || step.Running {
 			continue
 		}
 		worker := a.flowCheckout(f, i)
@@ -51,17 +51,22 @@ func (a *App) integrateReady(f *config.Flow, wave, deferred []int) bool {
 			continue
 		}
 		root, ctx := repo.Path, a.flowCtx()
+		base := step.WorkerBase
 		f.State = "merging"
 		a.flowTransition(f)
 		go func() {
-			var merged bool
-			var stat string
+			var stat, diff string
 			err := target.Validate(ctx, root)
 			if err == nil {
 				before := git.HeadSHA(ctx, target.Path)
-				merged, err = git.IntegrateClean(ctx, target, worker)
-				if merged {
+				// Workers leave edits uncommitted. Use the same validated local
+				// commit and merge as a batch, scoped to this finished worker.
+				err = git.Integrate(ctx, target, []git.Checkout{worker})
+				if err == nil {
 					stat = git.IntegrationStat(ctx, target, before)
+					if base != "" {
+						diff = truncateHeadTail(git.WorkerDiff(ctx, worker.Path, base), flowDepReportLimit)
+					}
 				}
 			}
 			a.runOnUI(func() {
@@ -79,14 +84,12 @@ func (a *App) integrateReady(f *config.Flow, wave, deferred []int) bool {
 					a.pauseFlow(f, state)
 					return
 				}
-				if merged {
-					f.Tasks[i-firstTask].Integrated = true
-					f.Tasks[i-firstTask].DiffStat = stat
-				} else {
-					deferred = append(deferred, i)
-				}
+				task := &f.Tasks[i-firstTask]
+				task.Integrated = true
+				task.DiffStat = stat
+				task.Step.WorkerDiff = diff
 				f.State = "build"
-				a.scheduleReady(f, deferred)
+				a.scheduleBatch(f)
 			})
 		}()
 		return true
