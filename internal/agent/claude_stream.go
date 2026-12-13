@@ -242,6 +242,10 @@ func startClaudeStreamWithArgs(
 					"response": map[string]any{"subtype": "success", "request_id": cr.RequestID, "response": response},
 				})
 			}
+			if slices.Contains(req.claudeFlowTools(), cr.Request.ToolName) {
+				send(map[string]any{"behavior": "allow", "updatedInput": cr.Request.Input})
+				return
+			}
 			if req.Coordinator && !slices.Contains(claudeAnalysisTools, cr.Request.ToolName) {
 				send(map[string]any{"behavior": "deny", "message": claudeAnalysisInstruction})
 				return

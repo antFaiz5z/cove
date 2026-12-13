@@ -1034,6 +1034,9 @@ func startACP(
 				}
 			}
 
+			var init acpInitialization
+			_ = json.Unmarshal(initResp.Result, &init)
+			req.addFlowACP(init)
 			sessRes, err := startACPSession(initCtx, callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
 			if err != nil {
 				return err

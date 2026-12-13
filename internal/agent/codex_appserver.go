@@ -13,8 +13,12 @@ import (
 	"time"
 )
 
-func buildCodexAppServerArgs(_ RunRequest) []string {
-	return []string{"app-server", "--stdio"}
+func buildCodexAppServerArgs(req RunRequest) []string {
+	args := []string{"app-server", "--stdio"}
+	if req.flowURL != "" {
+		args = append(args, "-c", fmt.Sprintf("mcp_servers.cove_flow.url=%q", req.flowURL))
+	}
+	return args
 }
 
 func codexTurnRequest(req RunRequest, sid string, skills map[string]codexSkill) (string, map[string]any) {

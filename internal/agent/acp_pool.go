@@ -451,7 +451,11 @@ func startACPWithPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
+	// A warm session would retain the preceding turn's expired tool URL.
+	if req.flowURL != "" && pool != nil && !req.ForkSession {
+		pool.CloseThread(req.ThreadID)
+	}
+	pooled := req.flowURL == "" && pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
 	if !pooled && !supportsACPCLISessions(req.Provider) {
 		return startACP(ctx, binPath, cfg, req, onEvent)
 	}
@@ -766,6 +770,7 @@ func startACPWithPool(
 				if err != nil {
 					return err
 				}
+				req.addFlowACP(init)
 				worker.canSteer = req.Provider == ProviderOhMyPi && init.Meta.Steering.Supported
 				emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 			} else {

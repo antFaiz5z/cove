@@ -9,6 +9,11 @@ import (
 )
 
 type acpInitialization struct {
+	AgentCapabilities struct {
+		MCP struct {
+			HTTP bool `json:"http"`
+		} `json:"mcpCapabilities"`
+	} `json:"agentCapabilities"`
 	Meta struct {
 		Steering struct {
 			Supported bool `json:"supported"`
