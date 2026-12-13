@@ -146,8 +146,8 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		if model != "" {
 			args = append(args, "--model", model)
 		}
-		if effort != "" && !strings.HasSuffix(model, "-"+effort) {
-			args = append(args, "--effort", effort)
+		if eff := antigravityReasoningEffort(model, effort); eff != "" {
+			args = append(args, "--effort", eff)
 		}
 		for _, dir := range req.AddDirs {
 			if d := strings.TrimSpace(dir); d != "" {

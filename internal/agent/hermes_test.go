@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -483,4 +486,158 @@ func TestHermesPermissionsAndInteractiveCommand(t *testing.T) {
 	if len(specYolo.Env) != 1 || specYolo.Env[0] != "HERMES_YOLO_MODE=1" {
 		t.Fatalf("expected HERMES_YOLO_MODE=1 in interactive spec, got %v", specYolo.Env)
 	}
+}
+
+func TestHermesACPGatewayEditApprovalPolicyMode(t *testing.T) {
+	workDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_HERMES_GATEWAY_HELPER", "1")
+
+	var (
+		mu   sync.Mutex
+		text strings.Builder
+	)
+	h, err := startHermesACPWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperHermesModeACPServer$"},
+		RunRequest{
+			Provider:     ProviderHermes,
+			WorktreePath: workDir,
+			Prompt:       "Inspect mode handling",
+			Mode:         ModeHermesAcceptEdits,
+		},
+		func(ev Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ev.Kind == EventError {
+				t.Errorf("unexpected error: %s", ev.Err)
+			}
+			if ev.Kind == EventText {
+				text.WriteString(ev.Text)
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("startHermesACPWithArgs: %v", err)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for Hermes gateway ACP turn")
+	}
+	mu.Lock()
+	got := text.String()
+	mu.Unlock()
+	if !strings.Contains(got, "set_mode=accept_edits") {
+		t.Fatalf("expected session/set_mode accept_edits, got %q", got)
+	}
+}
+
+func TestHelperHermesModeACPServer(t *testing.T) {
+	if os.Getenv("COVE_TEST_HERMES_GATEWAY_HELPER") != "1" {
+		return
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintln(os.Stdout, string(b))
+	}
+	var appliedMode string
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var msg acpMessage
+		if json.Unmarshal([]byte(line), &msg) != nil {
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]any{"protocolVersion": 1},
+			})
+		case "session/new":
+			// Mirror Hermes v0.23+ gateway ACP: category="mode" configOption uses
+			// edit_approval_policy values (ask/workspace_session/session), while
+			// session/set_mode uses mode IDs (default/accept_edits/dont_ask).
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"sessionId": "hermes-gw-1",
+					"modes": map[string]any{
+						"currentModeId": "default",
+						"availableModes": []map[string]any{
+							{"id": "default", "name": "Default"},
+							{"id": "accept_edits", "name": "Accept Edits"},
+							{"id": "dont_ask", "name": "Don't Ask"},
+						},
+					},
+					"configOptions": []map[string]any{
+						{
+							"id":           "edit_approval_policy",
+							"name":         "Edits",
+							"category":     "mode",
+							"type":         "select",
+							"currentValue": "ask",
+							"options": []map[string]any{
+								{"value": "ask", "name": "Default"},
+								{"value": "workspace_session", "name": "Accept Edits"},
+								{"value": "session", "name": "Don't Ask"},
+							},
+						},
+					},
+				},
+			})
+		case "session/set_config_option":
+			var p struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if p.ConfigID == "edit_approval_policy" && p.Value != "ask" && p.Value != "workspace_session" && p.Value != "session" {
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32602, "message": "invalid_params"},
+				})
+				continue
+			}
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/set_mode":
+			var p struct {
+				ModeID string `json:"modeId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			appliedMode = p.ModeID
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/prompt":
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": "hermes-gw-1",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "set_mode=" + appliedMode},
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]any{"stopReason": "end_turn"},
+			})
+		}
+	}
+	os.Exit(0)
 }

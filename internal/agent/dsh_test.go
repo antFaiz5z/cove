@@ -158,6 +158,16 @@ llm-deepseek:
 	if models[2].ID != "deepseek-custom-coder" || models[2].Label != "DeepSeek Custom Coder" {
 		t.Fatalf("models[2] = %+v, want deepseek-custom-coder / DeepSeek Custom Coder", models[2])
 	}
+	for _, m := range append(DefaultModels(ProviderDSH), models...) {
+		for _, e := range m.Efforts {
+			if e.Level == "xhigh" {
+				t.Fatalf("DSH model %q exposed unsupported effort %q (dsh uses max)", m.ID, e.Level)
+			}
+		}
+	}
+	if len(models[0].Efforts) != 4 || models[0].Efforts[3].Level != "max" {
+		t.Fatalf("ParseDSHSettingsModels efforts = %+v, want low/medium/high/max", models[0].Efforts)
+	}
 }
 
 func TestDSHAuthStatus(t *testing.T) {

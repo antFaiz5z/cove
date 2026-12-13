@@ -22,7 +22,7 @@ func buildAntigravityArgs(req RunRequest) []string {
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	if eff := strings.TrimSpace(req.Effort); eff != "" && !strings.HasSuffix(model, "-"+eff) {
+	if eff := antigravityReasoningEffort(model, req.Effort); eff != "" {
 		args = append(args, "--effort", eff)
 	}
 	switch NormalizePermissionMode(ProviderAntigravity, req.Mode) {
@@ -39,6 +39,22 @@ func buildAntigravityArgs(req RunRequest) []string {
 	// with "=" prevents prompts starting with "-" from being parsed as flags.
 	args = append(args, "-p="+req.Prompt)
 	return args
+}
+
+// antigravityReasoningEffort filters out effort strings that are already encoded
+// in the model ID or represent Orchestrator variant labels (e.g. "carbon",
+// "neon", "argon") from ParseTabModels rather than valid `agy --effort` levels.
+func antigravityReasoningEffort(model, effort string) string {
+	eff := strings.TrimSpace(effort)
+	if eff == "" || strings.HasSuffix(model, "-"+eff) || strings.HasPrefix(model, "gemini-pro-orchestrator") {
+		return ""
+	}
+	switch strings.ToLower(eff) {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return eff
+	default:
+		return ""
+	}
 }
 
 // agyWireEnvelope decodes Antigravity CLI's `--output-format stream-json`

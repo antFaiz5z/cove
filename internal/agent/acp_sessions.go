@@ -35,6 +35,18 @@ func (w *acpPersistentWorker) initialize(ctx context.Context, provider Provider)
 		"clientCapabilities": capabilities,
 		"clientInfo":         map[string]string{"name": "cove", "version": "1.0.0"},
 	})
+	if err == nil && resp.Error != nil && resp.Error.Code == -32602 {
+		// Strict ACP v1 servers predating elicitation reject unknown clientCapabilities keys.
+		fallbackCaps := map[string]any{}
+		if provider == ProviderCursor {
+			fallbackCaps["_meta"] = cursorModelCapabilities()
+		}
+		resp, err = w.callRPC(ctx, "initialize", map[string]any{
+			"protocolVersion":    1,
+			"clientCapabilities": fallbackCaps,
+			"clientInfo":         map[string]string{"name": "cove", "version": "1.0.0"},
+		})
+	}
 	if err != nil {
 		return init, fmt.Errorf("%s initialize failed: %w", w.label, err)
 	}

@@ -47,10 +47,14 @@ func cursorModels(rpc modelProbeRPC) ([]ModelChoice, error) {
 }
 
 func cursorEffortOption(options []acpConfigOptionEntry) acpConfigOptionEntry {
-	// A model can advertise both a thinking switch and effort under thought_level.
+	// A model can advertise both a boolean thinking toggle and a select effort option
+	// under thought_level; skip boolean/optionless toggles so string efforts never fail -32602.
 	var fallback acpConfigOptionEntry
 	for _, opt := range options {
 		if opt.Category != "thought_level" {
+			continue
+		}
+		if strings.EqualFold(opt.Type, "boolean") || len(opt.allOptions()) == 0 {
 			continue
 		}
 		if opt.ID == "effort" || opt.ID == "reasoning_effort" {

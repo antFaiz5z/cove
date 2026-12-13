@@ -267,14 +267,15 @@ func startZCodeAppServerWithArgs(
 	}
 
 	// sendTurnPayload submits a prompt (with optional multimodal image blocks)
-	// and falls back to string `content` + `attachments` when an older ZCode
-	// server rejects array-shaped `content` with `-32602`.
+	// and falls back to string `content` + `attachments` when a ZCode server
+	// rejects array-shaped `content` with `-32602`.
+	// ZCode's strict `session/send` schema rejects `"mode"` and `"images"`;
+	// mode is configured on `session/create` and `session/setMode`.
 	sendTurnPayload := func(callCtx context.Context, method, sid string, turn RunRequest, extra map[string]any) (zcodeRPCMessage, error) {
 		blocks, attachments := buildZCodeMultimodalPayload(turn)
 		makeParams := func(useBlocks bool) map[string]any {
 			p := map[string]any{
 				"sessionId": sid,
-				"mode":      modeID,
 			}
 			if useBlocks && len(blocks) > 0 {
 				p["content"] = blocks
@@ -283,9 +284,6 @@ func startZCodeAppServerWithArgs(
 			}
 			if len(attachments) > 0 {
 				p["attachments"] = attachments
-				if !useBlocks {
-					p["images"] = attachments
-				}
 			}
 			for k, v := range extra {
 				p[k] = v
@@ -781,11 +779,23 @@ func startZCodeAppServerWithArgs(
 		case decision := <-waitCh:
 			switch decision {
 			case ApprovalAllowAlways:
-				replyToServer(msg, map[string]any{
+				// ZCode's strict permission reply schema rejects legacy scope/remember keys;
+				// use permissionUpdates.addRules to persist tool approval for the session.
+				res := map[string]any{
 					"decision": "allow",
-					"scope":    "session",
-					"remember": true,
-				})
+				}
+				if toolName != "" {
+					res["permissionUpdates"] = []map[string]any{
+						{
+							"type":     "addRules",
+							"behavior": "allow",
+							"rules": []map[string]any{
+								{"toolName": toolName},
+							},
+						},
+					}
+				}
+				replyToServer(msg, res)
 			case ApprovalAllowOnce:
 				replyToServer(msg, map[string]any{
 					"decision": "allow",
@@ -811,9 +821,8 @@ func startZCodeAppServerWithArgs(
 		qs := parseZCodeUserInputQuestions(msg.Params)
 		if len(qs) == 0 {
 			replyToServer(msg, map[string]any{
-				"action":    "decline",
-				"cancelled": true,
-				"reason":    "Empty user input request",
+				"action": "decline",
+				"reason": "Empty user input request",
 			})
 			return
 		}
@@ -833,21 +842,20 @@ func startZCodeAppServerWithArgs(
 
 		select {
 		case answer := <-waitCh:
+			// ZCode's strict user-input reply schema only allows action/content/reason.
 			replyToServer(msg, map[string]any{
 				"action": "accept",
 				"content": map[string]any{
 					"answer": answer,
 				},
-				"answer": answer,
 			})
 		case <-runCtx.Done():
 			questionMu.Lock()
 			delete(pendingQuestions, qID)
 			questionMu.Unlock()
 			replyToServer(msg, map[string]any{
-				"action":    "decline",
-				"cancelled": true,
-				"reason":    "Cancelled",
+				"action": "decline",
+				"reason": "Cancelled",
 			})
 		}
 	}
@@ -941,7 +949,11 @@ func startZCodeAppServerWithArgs(
 		}
 
 		runProtocol := func() error {
-			var sid, title, titleSource string
+			var (
+				sid         string
+				resumed     bool
+				sessionInfo zcodeSessionInfo
+			)
 			if req.SessionID != "" {
 				resumeParams := map[string]any{
 					"sessionId": req.SessionID,
@@ -956,8 +968,9 @@ func startZCodeAppServerWithArgs(
 					})
 				}
 				if err == nil && resp.Error == nil {
-					sid, title, titleSource = extractZCodeSession(resp.Result)
-					sid = firstNonEmpty(sid, req.SessionID)
+					sessionInfo = extractZCodeSessionInfo(resp.Result)
+					sid = firstNonEmpty(sessionInfo.ID, req.SessionID)
+					resumed = true
 				}
 			}
 			if sid == "" {
@@ -1001,7 +1014,8 @@ func startZCodeAppServerWithArgs(
 				if resp.Error != nil {
 					return fmt.Errorf("zcode session/create: %s", resp.Error.Message)
 				}
-				sid, title, titleSource = extractZCodeSession(resp.Result)
+				sessionInfo = extractZCodeSessionInfo(resp.Result)
+				sid = sessionInfo.ID
 				if sid == "" {
 					return fmt.Errorf("zcode session/create returned empty sessionId")
 				}
@@ -1011,7 +1025,7 @@ func startZCodeAppServerWithArgs(
 			sessionID = sid
 			sessionMu.Unlock()
 			emit(Event{Kind: EventSession, SessionID: sid})
-			emitZCodeTitle(sid, title, titleSource, emit)
+			emitZCodeTitle(sid, sessionInfo.Title, sessionInfo.TitleSource, emit)
 
 			// Subscribe before sending so no early streaming events are missed.
 			subResp, err := callRPC(runCtx, "session/subscribe", map[string]any{
@@ -1035,7 +1049,9 @@ func startZCodeAppServerWithArgs(
 				return fmt.Errorf("zcode session/subscribe: %s", subResp.Error.Message)
 			}
 
-			if (req.Coordinator || req.SessionID != "") && modeID != "" {
+			// Coordinators require an acknowledged planning mode even when resume
+			// fell back to creating a new session.
+			if (req.Coordinator || resumed) && modeID != "" {
 				resp, err := callRPC(runCtx, "session/setMode", map[string]any{
 					"sessionId": sid,
 					"mode":      modeID,
@@ -1052,13 +1068,19 @@ func startZCodeAppServerWithArgs(
 
 			extraSend := map[string]any{}
 			if modelID := strings.TrimSpace(req.Model); modelID != "" {
-				sel := buildZCodeModelSelection(modelID)
-				extraSend["modelSelection"] = sel
-				_, _ = callRPC(runCtx, "session/setModel", map[string]any{
-					"sessionId":      sid,
-					"modelId":        sel["modelId"],
-					"modelSelection": sel,
-				})
+				defaultProvider := sessionInfo.DefaultProvider
+				if defaultProvider == "" && req.wsl == nil {
+					defaultProvider = resolveZCodeDefaultProvider(req)
+				}
+				// ZCode's strict schemas require both providerId and modelId; resolve bare
+				// model IDs against the session snapshot/config and omit if unresolvable.
+				if sel, ok := resolveZCodeModelSelection(modelID, sessionInfo.AvailableModels, defaultProvider); ok {
+					extraSend["modelSelection"] = sel
+					_, _ = callRPC(runCtx, "session/setModel", map[string]any{
+						"sessionId": sid,
+						"model":     sel,
+					})
+				}
 			}
 
 			turnSubmitted.Store(true)
@@ -1168,11 +1190,15 @@ func buildZCodeMultimodalPayload(req RunRequest) ([]map[string]any, []map[string
 			},
 		})
 		attachments = append(attachments, map[string]any{
-			"type":     "image",
-			"name":     filepath.Base(clean),
-			"path":     agentPath,
-			"mimeType": mime,
-			"data":     b64,
+			"kind":       "image",
+			"filename":   filepath.Base(clean),
+			"localPath":  agentPath,
+			"dataBase64": b64,
+			"type":       "image",
+			"name":       filepath.Base(clean),
+			"path":       agentPath,
+			"mimeType":   mime,
+			"data":       b64,
 		})
 	}
 	if len(attachments) == 0 {
@@ -1392,7 +1418,20 @@ func unwrapZCodeSessionEvent(params json.RawMessage) (string, string, json.RawMe
 	return env.SessionID, env.Type, env.Payload
 }
 
-func extractZCodeSession(raw json.RawMessage) (id, title, source string) {
+type zcodeModelRef struct {
+	ProviderID string
+	ModelID    string
+}
+
+type zcodeSessionInfo struct {
+	ID              string
+	Title           string
+	TitleSource     string
+	DefaultProvider string
+	AvailableModels []zcodeModelRef
+}
+
+func extractZCodeSessionInfo(raw json.RawMessage) zcodeSessionInfo {
 	var obj struct {
 		SessionID string `json:"sessionId"`
 		ID        string `json:"id"`
@@ -1401,12 +1440,121 @@ func extractZCodeSession(raw json.RawMessage) (id, title, source string) {
 			SessionID   string `json:"sessionId"`
 			Title       string `json:"title"`
 			TitleSource string `json:"titleSource"`
+			Model       *struct {
+				ProviderID string `json:"providerId"`
+				ModelID    string `json:"modelId"`
+			} `json:"model"`
 		} `json:"session"`
+		Settings *struct {
+			Model *struct {
+				Available []struct {
+					ProviderID string `json:"providerId"`
+					ModelID    string `json:"modelId"`
+					Ref        *struct {
+						ProviderID string `json:"providerId"`
+						ModelID    string `json:"modelId"`
+					} `json:"ref"`
+				} `json:"available"`
+				Current *struct {
+					ProviderID string `json:"providerId"`
+					ModelID    string `json:"modelId"`
+				} `json:"current"`
+				LastUsed *struct {
+					ProviderID string `json:"providerId"`
+					ModelID    string `json:"modelId"`
+				} `json:"lastUsed"`
+			} `json:"model"`
+		} `json:"settings"`
 	}
 	if json.Unmarshal(raw, &obj) != nil {
-		return "", "", ""
+		return zcodeSessionInfo{}
 	}
-	return firstNonEmpty(obj.Session.SessionID, obj.Session.ID, obj.SessionID, obj.ID), obj.Session.Title, obj.Session.TitleSource
+	info := zcodeSessionInfo{
+		ID:          firstNonEmpty(obj.Session.SessionID, obj.Session.ID, obj.SessionID, obj.ID),
+		Title:       obj.Session.Title,
+		TitleSource: obj.Session.TitleSource,
+	}
+	if obj.Settings != nil && obj.Settings.Model != nil {
+		if obj.Settings.Model.Current != nil {
+			info.DefaultProvider = strings.TrimSpace(obj.Settings.Model.Current.ProviderID)
+		}
+		if info.DefaultProvider == "" && obj.Settings.Model.LastUsed != nil {
+			info.DefaultProvider = strings.TrimSpace(obj.Settings.Model.LastUsed.ProviderID)
+		}
+		for _, item := range obj.Settings.Model.Available {
+			prov, mid := strings.TrimSpace(item.ProviderID), strings.TrimSpace(item.ModelID)
+			if item.Ref != nil {
+				prov = firstNonEmpty(strings.TrimSpace(item.Ref.ProviderID), prov)
+				mid = firstNonEmpty(strings.TrimSpace(item.Ref.ModelID), mid)
+			}
+			if prov != "" && mid != "" {
+				info.AvailableModels = append(info.AvailableModels, zcodeModelRef{
+					ProviderID: prov,
+					ModelID:    mid,
+				})
+			}
+		}
+	}
+	if info.DefaultProvider == "" && obj.Session.Model != nil {
+		info.DefaultProvider = strings.TrimSpace(obj.Session.Model.ProviderID)
+	}
+	return info
+}
+
+func resolveZCodeDefaultProvider(req RunRequest) string {
+	var baseDirs []string
+	if zcodeHome := strings.TrimSpace(req.getenv("ZCODE_HOME")); zcodeHome != "" {
+		baseDirs = append(baseDirs, zcodeHome)
+	} else if home := req.getenv("HOME"); home != "" {
+		baseDirs = append(baseDirs, filepath.Join(home, ".zcode"))
+	}
+	for _, base := range baseDirs {
+		for _, rel := range []string{
+			filepath.Join("v2", "provider_config.json"),
+			filepath.Join("v2", "config.json"),
+			filepath.Join("cli", "config.json"),
+		} {
+			raw, err := os.ReadFile(filepath.Join(base, rel))
+			if err != nil {
+				continue
+			}
+			var doc struct {
+				Config *struct {
+					DefaultModelSelection *struct {
+						ProviderID string `json:"providerId"`
+					} `json:"defaultModelSelection"`
+				} `json:"config"`
+				DefaultModelSelection *struct {
+					ProviderID string `json:"providerId"`
+				} `json:"defaultModelSelection"`
+				Model *struct {
+					Main    string `json:"main"`
+					Default string `json:"default"`
+				} `json:"model"`
+			}
+			if json.Unmarshal(raw, &doc) != nil {
+				continue
+			}
+			if doc.Config != nil && doc.Config.DefaultModelSelection != nil {
+				if p := strings.TrimSpace(doc.Config.DefaultModelSelection.ProviderID); p != "" {
+					return p
+				}
+			}
+			if doc.DefaultModelSelection != nil {
+				if p := strings.TrimSpace(doc.DefaultModelSelection.ProviderID); p != "" {
+					return p
+				}
+			}
+			if doc.Model != nil {
+				for _, m := range []string{doc.Model.Main, doc.Model.Default} {
+					if prov, id, ok := strings.Cut(strings.TrimSpace(m), "/"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
+						return strings.TrimSpace(prov)
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func emitZCodeTitle(sid, title, source string, emit func(Event)) {
@@ -1437,17 +1585,62 @@ func extractZCodeTurnError(payload json.RawMessage) string {
 	return strings.TrimSpace(firstNonEmpty(p.Message, p.Reason))
 }
 
-func buildZCodeModelSelection(modelID string) map[string]any {
-	modelID = strings.TrimSpace(modelID)
+func resolveZCodeModelSelection(rawModel string, available []zcodeModelRef, defaultProvider string) (map[string]any, bool) {
+	modelID := strings.TrimSpace(rawModel)
+	if modelID == "" {
+		return nil, false
+	}
 	if prov, id, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
 		return map[string]any{
 			"providerId": strings.TrimSpace(prov),
 			"modelId":    strings.TrimSpace(id),
+		}, true
+	}
+	defaultProvider = strings.TrimSpace(defaultProvider)
+	matchCatalog := func(eq func(a, b string) bool) (zcodeModelRef, bool) {
+		var first zcodeModelRef
+		found := false
+		for _, entry := range available {
+			if !eq(entry.ModelID, modelID) {
+				continue
+			}
+			if defaultProvider != "" && entry.ProviderID == defaultProvider {
+				return entry, true
+			}
+			if !found {
+				first = entry
+				found = true
+			}
 		}
+		return first, found
 	}
-	return map[string]any{
-		"modelId": modelID,
+	if m, ok := matchCatalog(func(a, b string) bool { return a == b }); ok {
+		return map[string]any{
+			"providerId": m.ProviderID,
+			"modelId":    m.ModelID,
+		}, true
 	}
+	if m, ok := matchCatalog(strings.EqualFold); ok {
+		return map[string]any{
+			"providerId": m.ProviderID,
+			"modelId":    m.ModelID,
+		}, true
+	}
+	// Check slash-qualified providerId/modelId only after catalog lookup so models
+	// whose own ID contains '/' (e.g. openrouter's "openai/gpt-4o") match verbatim first.
+	if prov, id, ok := strings.Cut(modelID, "/"); ok && strings.TrimSpace(prov) != "" && strings.TrimSpace(id) != "" {
+		return map[string]any{
+			"providerId": strings.TrimSpace(prov),
+			"modelId":    strings.TrimSpace(id),
+		}, true
+	}
+	if defaultProvider != "" {
+		return map[string]any{
+			"providerId": defaultProvider,
+			"modelId":    modelID,
+		}, true
+	}
+	return nil, false
 }
 
 func normalizeZCodeToolJSON(raw json.RawMessage) json.RawMessage {

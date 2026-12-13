@@ -26,6 +26,7 @@ type acpConfigSelectOption struct {
 type acpConfigOptionEntry struct {
 	ID           string                  `json:"id"`
 	Category     string                  `json:"category"`
+	Type         string                  `json:"type"`
 	CurrentValue json.RawMessage         `json:"currentValue"`
 	Options      []acpConfigSelectOption `json:"options"`
 	Groups       []struct {

@@ -60,6 +60,17 @@ func claudeEfforts(includeMax bool) []EffortOption {
 	return out
 }
 
+// dshEfforts returns DeepSeek CLI (dsh) ACP's supported reasoning_effort levels
+// (low/medium/high/max; dsh rejects "xhigh").
+func dshEfforts() []EffortOption {
+	return []EffortOption{
+		{Level: "low", Label: "Low"},
+		{Level: "medium", Label: "Medium"},
+		{Level: "high", Label: "High"},
+		{Level: "max", Label: "Max"},
+	}
+}
+
 // EffortDisplayLabel returns the human-readable English label for a canonical effort level.
 func EffortDisplayLabel(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {
@@ -181,7 +192,7 @@ func DefaultModels(p Provider) []ModelChoice {
 	case ProviderDSH:
 		return []ModelChoice{
 			{ID: "", Label: "Default (CLI)", IconKind: "dsh"},
-			{ID: "deepseek-v4-pro", Label: "DeepSeek V4 Pro", IconKind: "dsh", DefaultEffort: "high", Efforts: standardEfforts(true)},
+			{ID: "deepseek-v4-pro", Label: "DeepSeek V4 Pro", IconKind: "dsh", DefaultEffort: "high", Efforts: dshEfforts()},
 			{ID: "deepseek-v4-flash", Label: "DeepSeek V4 Flash", IconKind: "dsh", DefaultEffort: "medium", Efforts: standardEfforts(false)},
 			{ID: "deepseek-reasoner", Label: "DeepSeek Reasoner", IconKind: "dsh", DefaultEffort: "high", Efforts: standardEfforts(false)},
 			{ID: "deepseek-chat", Label: "DeepSeek Chat", IconKind: "dsh"},
@@ -1287,11 +1298,15 @@ func ParseDSHSettingsModels(raw []byte) []ModelChoice {
 		if lbl == "" {
 			lbl = id
 		}
+		var efforts []EffortOption
+		if !strings.EqualFold(id, "deepseek-chat") {
+			efforts = dshEfforts()
+		}
 		out = append(out, ModelChoice{
 			ID:       id,
 			Label:    lbl,
 			IconKind: inferIconKindWithFallback(id, lbl, "dsh"),
-			Efforts:  standardEfforts(true),
+			Efforts:  efforts,
 		})
 	}
 	return out

@@ -1274,3 +1274,154 @@ func TestCoordinatorNoWritableFallback(t *testing.T) {
 		t.Error("missing ACP mode silently accepted")
 	}
 }
+
+func TestAntigravityOrchestratorVariantNotSentAsEffort(t *testing.T) {
+	// ParseTabModels groups `gemini-pro-orchestrator` ("Orchestrator (Carbon)")
+	// with EffortOption.Level="carbon" while ModelID has no "-carbon" suffix.
+	req := RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: t.TempDir(),
+		Prompt:       "Inspect workspace",
+		Model:        "gemini-pro-orchestrator",
+		Effort:       "carbon",
+		Mode:         ModeAgyAuto,
+	}
+
+	cliArgs := buildAntigravityArgs(req)
+	for _, a := range cliArgs {
+		if a == "--effort" || a == "carbon" {
+			t.Fatalf("buildAntigravityArgs leaked Orchestrator variant as --effort: %v", cliArgs)
+		}
+	}
+
+	spec, err := BuildInteractiveCommand(req, false)
+	if err != nil {
+		t.Fatalf("BuildInteractiveCommand: %v", err)
+	}
+	for _, a := range spec.Command {
+		if a == "--effort" || a == "carbon" {
+			t.Fatalf("BuildInteractiveCommand leaked Orchestrator variant as --effort: %v", spec.Command)
+		}
+	}
+
+	// Valid reasoning effort on a non-suffixed model is still forwarded.
+	validReq := req
+	validReq.Model = "gemini-4-neon"
+	validReq.Effort = "high"
+	if !strings.Contains(strings.Join(buildAntigravityArgs(validReq), " "), "--effort high") {
+		t.Fatalf("expected valid --effort high to be preserved: %v", buildAntigravityArgs(validReq))
+	}
+
+	// ACP setup must not send "carbon" to session/set_config_option("thought_level"/"reasoning_effort").
+	t.Setenv("COVE_TEST_AGY_ORCH_HELPER", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	var gotText strings.Builder
+	h, err := startAntigravityACPWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperAgyOrchestratorACPServer$"},
+		req,
+		func(ev Event) {
+			if ev.Kind == EventError {
+				t.Errorf("unexpected ACP error: %s", ev.Err)
+			}
+			if ev.Kind == EventText {
+				gotText.WriteString(ev.Text)
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("startAntigravityACPWithArgs: %v", err)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for Antigravity Orchestrator ACP turn")
+	}
+	if !strings.Contains(gotText.String(), "model=gemini-pro-orchestrator") {
+		t.Fatalf("expected model=gemini-pro-orchestrator, got %q", gotText.String())
+	}
+}
+
+func TestHelperAgyOrchestratorACPServer(t *testing.T) {
+	if os.Getenv("COVE_TEST_AGY_ORCH_HELPER") != "1" {
+		return
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintln(os.Stdout, string(b))
+	}
+	var appliedModel string
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var msg acpMessage
+		if json.Unmarshal([]byte(line), &msg) != nil {
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
+		case "session/new":
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"sessionId": "agy-orch-1",
+					"models": map[string]any{
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+							{"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+						},
+					},
+				},
+			})
+		case "session/set_mode":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/set_model":
+			var p struct {
+				ModelID string `json:"modelId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			appliedModel = p.ModelID
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/set_config_option":
+			var p struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if p.ConfigID == "thought_level" || p.ConfigID == "reasoning_effort" {
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32602, "message": "invalid reasoning effort: " + p.Value},
+				})
+				continue
+			}
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/prompt":
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": "agy-orch-1",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "model=" + appliedModel},
+					},
+				},
+			})
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+		}
+	}
+	os.Exit(0)
+}

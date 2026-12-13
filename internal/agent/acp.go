@@ -72,13 +72,35 @@ type acpSessionResult struct {
 	reportedMode PermissionMode
 }
 
-func (r acpSessionResult) configID(category string) string {
+func (r acpSessionResult) configOptionByCategory(category string) acpConfigOptionEntry {
 	for _, option := range r.ConfigOptions {
 		if option.Category == category && option.ID != "" {
-			return option.ID
+			return option
 		}
 	}
-	return ""
+	for _, option := range r.ConfigOptions {
+		if option.ID == category {
+			return option
+		}
+	}
+	return acpConfigOptionEntry{}
+}
+
+func (r acpSessionResult) configID(category string) string {
+	return r.configOptionByCategory(category).ID
+}
+
+func (o acpConfigOptionEntry) acceptsValue(val string) bool {
+	opts := o.allOptions()
+	if len(opts) == 0 {
+		return true
+	}
+	for _, choice := range opts {
+		if choice.Value == val || (choice.Value == "" && choice.ID == val) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r acpSessionResult) availableModeIDs() []string {
@@ -965,6 +987,17 @@ func startACP(
 					"version": "1.0.0",
 				},
 			})
+			if err == nil && initResp.Error != nil && initResp.Error.Code == -32602 {
+				// Strict ACP v1 servers predating elicitation reject unknown clientCapabilities keys.
+				initResp, err = callRPC(initCtx, "initialize", map[string]any{
+					"protocolVersion":    1,
+					"clientCapabilities": map[string]any{},
+					"clientInfo": map[string]any{
+						"name":    "cove",
+						"version": "1.0.0",
+					},
+				})
+			}
 			if err != nil {
 				return fmt.Errorf("%s initialize failed: %w", cfg.Label, err)
 			}
@@ -1153,12 +1186,21 @@ func startACP(
 }
 
 func acpHasModel(res acpSessionResult, modelID string) bool {
-	if res.Models == nil {
-		return false
+	if res.Models != nil {
+		for _, m := range res.Models.AvailableModels {
+			if m.ModelID == modelID {
+				return true
+			}
+		}
 	}
-	for _, m := range res.Models.AvailableModels {
-		if m.ModelID == modelID {
-			return true
+	for _, opt := range res.ConfigOptions {
+		if opt.Category != "model" && opt.ID != "model" {
+			continue
+		}
+		for _, choice := range opt.allOptions() {
+			if choice.Value == modelID || (choice.Value == "" && choice.ID == modelID) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1179,6 +1221,18 @@ func acpMCPServers(explicit []map[string]any) []any {
 
 func callACPSetup(ctx context.Context, callRPC func(context.Context, string, any) (acpMessage, error), method string, params map[string]any, result *acpSessionResult) error {
 	resp, err := callRPC(ctx, method, params)
+	if err == nil && resp.Error != nil && resp.Error.Code == -32602 {
+		if _, hasAddDirs := params["additionalDirectories"]; hasAddDirs {
+			// Retry without the non-standard additionalDirectories key on strict ACP servers.
+			trimmed := make(map[string]any, len(params)-1)
+			for k, v := range params {
+				if k != "additionalDirectories" {
+					trimmed[k] = v
+				}
+			}
+			resp, err = callRPC(ctx, method, trimmed)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
@@ -1294,19 +1348,23 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 		if resp.Error != nil {
 			return fmt.Errorf("%s %q: %s: %s", configID, value, method, resp.Error.Message)
 		}
-		if supportsACPCLISessions(req.Provider) || req.Provider == ProviderGrok || req.Provider == ProviderHermes {
-			var changed acpSessionResult
-			if json.Unmarshal(resp.Result, &changed) == nil && changed.ConfigOptions != nil {
-				sessRes.setConfigOptions(changed.ConfigOptions)
-			}
+		var changed acpSessionResult
+		if json.Unmarshal(resp.Result, &changed) == nil && changed.ConfigOptions != nil {
+			sessRes.setConfigOptions(changed.ConfigOptions)
 		}
 		return nil
 	}
 
 	if mode != "" {
 		var err error
-		if id := sessRes.configID("mode"); id != "" {
-			err = setConfig(id, mode)
+		// Some ACP servers (e.g. Hermes gateway mode) expose a category="mode" config
+		// option whose allowed values differ from session/set_mode mode IDs
+		// (edit_approval_policy uses ask/workspace_session/session while set_mode uses
+		// default/accept_edits/dont_ask). Only use set_config_option when the option
+		// accepts mode; otherwise call session/set_mode directly.
+		modeOpt := sessRes.configOptionByCategory("mode")
+		if modeOpt.ID != "" && modeOpt.acceptsValue(mode) {
+			err = setConfig(modeOpt.ID, mode)
 		} else {
 			err = callSetup("session/set_mode", map[string]any{
 				"sessionId": sid, "modeId": mode,
@@ -1322,6 +1380,9 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 
 	model := strings.TrimSpace(req.Model)
 	effort := strings.TrimSpace(req.Effort)
+	if req.Provider == ProviderAntigravity {
+		effort = antigravityReasoningEffort(model, effort)
+	}
 	if model != "" {
 		if effort != "" && !strings.HasSuffix(model, "-"+effort) && !strings.HasSuffix(model, "#"+effort) {
 			switch {
@@ -1354,9 +1415,24 @@ func configureACPSession(ctx context.Context, callRPC func(context.Context, stri
 			if err := setConfig(id, effort); err != nil {
 				return fmt.Errorf("%s could not apply reasoning effort: %w", label, err)
 			}
-		} else if err := setConfig("thought_level", effort); err != nil {
-			if fallbackErr := setConfig("reasoning_effort", effort); fallbackErr != nil {
-				return fmt.Errorf("%s could not apply reasoning effort: %w", label, errors.Join(err, fallbackErr))
+		} else {
+			// When configOptions were omitted (e.g. standard session/load), try provider-appropriate IDs.
+			candidates := []string{"thought_level", "reasoning_effort"}
+			if req.Provider == ProviderCursor {
+				candidates = []string{"effort", "thought_level", "reasoning_effort"}
+			}
+			var errs []error
+			applied := false
+			for _, cid := range candidates {
+				if err := setConfig(cid, effort); err == nil {
+					applied = true
+					break
+				} else {
+					errs = append(errs, err)
+				}
+			}
+			if !applied {
+				return fmt.Errorf("%s could not apply reasoning effort: %w", label, errors.Join(errs...))
 			}
 		}
 	}
@@ -1436,6 +1512,10 @@ func acpFileLink(file, linuxPath string) map[string]any {
 			abs = p
 		}
 		uriPath = filepath.ToSlash(abs)
+	}
+	if !strings.HasPrefix(uriPath, "/") {
+		// RFC 8089 requires a leading slash before Windows drive letters (file:///C:/...).
+		uriPath = "/" + uriPath
 	}
 	uri := (&url.URL{Scheme: "file", Path: uriPath}).String()
 	return map[string]any{"type": "resource_link", "uri": uri, "name": filepath.Base(p)}
