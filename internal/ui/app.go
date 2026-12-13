@@ -3762,3 +3762,34 @@ func truncateRunes(s string, maxLen int) string {
 	}
 	return string(r[:maxLen]) + "…"
 }
+
+// tooltipText keeps hover tooltips compact and legible when backing fields
+// (task specs, flow goals, error stderr) span multiple paragraphs.
+func tooltipText(s string) string {
+	return truncateTooltip(s, 200, 6)
+}
+
+func truncateTooltip(text string, maxRunes, maxLines int) string {
+	text = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	if text == "" {
+		return ""
+	}
+	truncated := false
+	if maxLines > 0 {
+		lines := strings.Split(text, "\n")
+		if len(lines) > maxLines {
+			text = strings.TrimRight(strings.Join(lines[:maxLines], "\n"), " \t\n")
+			truncated = true
+		}
+	}
+	if maxRunes > 0 {
+		if r := []rune(text); len(r) > maxRunes {
+			text = strings.TrimRight(string(r[:maxRunes]), " \t\n")
+			truncated = true
+		}
+	}
+	if truncated {
+		return strings.TrimSuffix(text, "…") + "…"
+	}
+	return text
+}

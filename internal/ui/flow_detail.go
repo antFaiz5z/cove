@@ -158,12 +158,12 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 		ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				renderProviderIcon(Provider(stepRole(f, i).Provider), 16, p)
-				ui.Text(taskLabel(a, f, i)).Tooltip(stepTitle(a, f, i)).Style(s.FontSize(13), s.TextColor(p.Text), s.MinWidth(90), s.Grow(1), s.SingleLine(true))
+				ui.Text(taskLabel(a, f, i)).Tooltip(stepTooltip(a, f, i)).Style(s.FontSize(13), s.TextColor(p.Text), s.MinWidth(90), s.Grow(1), s.SingleLine(true))
 				a.pickWorkerRole(p, "reassign-"+key, roleSlot(f, i), f, func() { step.Backup = ""; a.savePreferences() })
 				components.SecondaryButton(p, a.t("flow.retry")+" · "+workerID(f, i), nil).Key(key + "-retry").OnClick(func() { a.resumeWorker(f, i) })
 			})
 			if step.Problem != "" {
-				ui.Text(truncateRunes(step.Problem, 240)).Tooltip(step.Problem).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
+				ui.Text(truncateRunes(step.Problem, 240)).Tooltip(tooltipText(step.Problem)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Danger))
 			}
 		})
 	}
@@ -459,7 +459,7 @@ func (a *App) renderFlowList(p components.Palette, f *config.Flow, panel *flowCo
 			ui.Row().Key("step-"+k).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 				renderProviderIcon(Provider(role.Provider), 16, p)
 				title := taskLabel(a, f, i)
-				ui.ButtonBase().Key("inspect-"+k).Label(title).Tooltip(stepTitle(a, f, i)).Disabled(i >= firstTask && panel.run != f).Style(s.MinWidth(0), s.MaxWidth(270), s.Cursor(s.CursorPointer)).OnClick(func() { panel.inspect(i) }).Children(func() {
+				ui.ButtonBase().Key("inspect-"+k).Label(title).Tooltip(stepTooltip(a, f, i)).Disabled(i >= firstTask && panel.run != f).Style(s.MinWidth(0), s.MaxWidth(270), s.Cursor(s.CursorPointer)).OnClick(func() { panel.inspect(i) }).Children(func() {
 					ui.Text(title).Style(s.FontSize(13), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
 				})
 				if i >= firstTask && len(f.Tasks[i-firstTask].DependsOn) > 0 {

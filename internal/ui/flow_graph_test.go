@@ -6,11 +6,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"cove/internal/components"
 	"cove/internal/config"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -493,5 +495,136 @@ func TestFlowGraphDragToPan(t *testing.T) {
 	after, _ := tt.Find("t1 · Task 1")
 	if after.X >= t1Rect.X-10 && after.Y >= t1Rect.Y-10 {
 		t.Fatalf("dragging blank canvas did not pan graph: before=%v after=%v", t1Rect, after)
+	}
+}
+
+func TestFlowGraphLongTaskTooltipStaysBounded(t *testing.T) {
+	var details strings.Builder
+	for i := 1; i <= 24; i++ {
+		fmt.Fprintf(&details, "%d) Synthetic requirement item %d with enough text to wrap across multiple lines in a narrow tooltip.\n", i, i)
+	}
+	details.WriteString("SYNTHETIC_TAIL_MARKER")
+	longTitle := "Refine workflow roadmap — " + details.String()
+
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			role := config.AgentRole{Provider: "codex", Name: "Backend"}
+			f := a.newFlow(a.Repos[0], "Synthetic workflow tooltip test", [4]config.AgentRole{role, role, role, role})
+			f.State = "build"
+			f.Tasks = []config.FlowTask{
+				{ID: "task1", Title: longTitle, Role: role, Step: config.FlowStep{Running: true}},
+				{ID: "task2", Title: "Check diagnostics", DependsOn: []string{"task1"}, Role: role},
+			}
+			a.showFlow(f)
+			tt.Frame()
+
+			var nodeRect ui.Rect
+			frameUntil(t, tt, "task1 node measured", func() bool {
+				nodeRect, _ = tt.Find("task1 · Refine workflow roadmap")
+				return nodeRect.W > 0 && nodeRect.H > 0
+			})
+
+			tt.MoveTo(nodeRect.Center())
+			tt.Advance(time.Second)
+			tt.Frame()
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "graph-long-tooltip-"+tc.name+".png"), tt.Image())
+			}
+
+			tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+			if !ok {
+				t.Fatalf("expected tooltip on hovered task node")
+			}
+			if tip.Bounds.H > 200 {
+				t.Fatalf("tooltip height too tall: got %.1fpx (bounds=%+v), want <= 200px", tip.Bounds.H, tip.Bounds)
+			}
+			if tt.HasText("SYNTHETIC_TAIL_MARKER") {
+				t.Fatalf("tooltip should truncate multi-paragraph details instead of showing full tail")
+			}
+			if !tt.HasText("…") {
+				t.Fatalf("expected truncated tooltip to include ellipsis, texts=%v", tt.Texts())
+			}
+		})
+	}
+}
+
+func TestTooltipClipsOverflowWhenHeightClamped(t *testing.T) {
+	var tall strings.Builder
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&tall, "Synthetic overflow line %02d XXXXXXXXXXXXXXXX\n", i)
+	}
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		a.applyWindowTheme(c, 1)
+		pal := components.NewPalette(false)
+		ui.Column().Style(
+			style.Width(style.Fill), style.Height(style.Fill),
+			style.Background(pal.BorderStrong), style.Padding(116, 20, 20, 20), style.Align(style.Center),
+		).Children(func() {
+			components.PrimaryButton(pal, "Hover target", nil).Tooltip(tall.String())
+		})
+	}, 360, 220)
+
+	btnRect, ok := tt.Find("Hover target")
+	if !ok {
+		t.Fatal("Hover target button not found")
+	}
+	before := tt.Image()
+
+	tt.MoveTo(btnRect.Center())
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+	if !ok {
+		t.Fatal("expected tooltip to show on hover")
+	}
+	after := tt.Image()
+
+	// Check the canvas band well below the button and tooltip shadow:
+	// unclipped tooltip text paints white glyphs into this neutral band.
+	bandTop := max(int(btnRect.Y+btnRect.H)+14, int(tip.Bounds.Y+tip.Bounds.H)+14)
+	if bandTop >= after.Bounds().Max.Y-10 {
+		t.Fatalf("unexpected layout: btn=%+v tip=%+v", btnRect, tip.Bounds)
+	}
+	changed := 0
+	for y := bandTop; y < after.Bounds().Max.Y-4; y++ {
+		for x := int(tip.Bounds.X); x < min(int(tip.Bounds.X+tip.Bounds.W), after.Bounds().Max.X); x++ {
+			if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+				changed++
+			}
+		}
+	}
+	if changed > 0 {
+		t.Fatalf("tooltip overflow bled %d pixels below tooltip bounds %+v (y >= %d)", changed, tip.Bounds, bandTop)
+	}
+}
+
+func TestTruncateTooltip(t *testing.T) {
+	if got := truncateTooltip("  short tip  ", 200, 6); got != "short tip" {
+		t.Fatalf("short text mutated: %q", got)
+	}
+	if got := truncateTooltip("a\r\nb\rc\nd\ne\nf\ng", 200, 3); got != "a\nb\nc…" {
+		t.Fatalf("line limit mismatch: %q", got)
+	}
+	if got := truncateTooltip("alpha beta gamma", 10, 6); got != "alpha beta…" {
+		t.Fatalf("rune limit mismatch: %q", got)
+	}
+	if got := truncateTooltip("hello… extra", 6, 6); got != "hello…" {
+		t.Fatalf("double ellipsis produced: %q", got)
 	}
 }

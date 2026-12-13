@@ -134,6 +134,10 @@ func stepTitle(a *App, f *config.Flow, i int) string {
 	return a.t("flow." + flowSteps[i])
 }
 
+func stepTooltip(a *App, f *config.Flow, i int) string {
+	return tooltipText(stepTitle(a, f, i))
+}
+
 // A finished turn alone does not make its files available in a new checkout.
 func readyWorkers(f *config.Flow) []int {
 	var ready []int

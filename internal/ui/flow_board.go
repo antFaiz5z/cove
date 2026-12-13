@@ -676,7 +676,7 @@ func flowStateBg(p components.Palette, state string) s.Color {
 func (a *App) renderFlowCard(p components.Palette, f *config.Flow, list bool) {
 	state := a.flowStatus(f)
 	color := flowStateColor(p, state)
-	ui.ButtonBase().Key("flow-card-"+f.ID).Label(f.Goal).Tooltip(f.Goal).Style(
+	ui.ButtonBase().Key("flow-card-"+f.ID).Label(f.Goal).Tooltip(tooltipText(f.Goal)).Style(
 		s.Width(s.Fill), s.Padding(12), s.Radius(12),
 		s.Background(p.Surface), s.BorderColor(p.BorderSubtle), s.BorderWidth(1),
 		s.Cursor(s.CursorPointer),

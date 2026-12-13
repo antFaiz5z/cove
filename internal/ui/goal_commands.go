@@ -121,9 +121,9 @@ func (a *App) renderTerminalGoals(pal components.Palette, pane *ChatPane, tab *C
 		if t.Provider != ProviderDroid && t.Provider != ProviderPi && t.Provider != ProviderCline {
 			hint = prompt
 		}
-		ui.Text(hint).Tooltip(prompt).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+		ui.Text(hint).Tooltip(tooltipText(prompt)).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 		insert := func(label, text string) {
-			components.GhostButton(pal, a.t(label), nil, pal.TextSecondary, false).Key(key + label).Tooltip(text).OnClick(func() {
+			components.GhostButton(pal, a.t(label), nil, pal.TextSecondary, false).Key(key + label).Tooltip(tooltipText(text)).OnClick(func() {
 				a.focusPane(pane)
 				if term := t.AgentTerm; term != nil {
 					term.Paste(text)
@@ -138,7 +138,7 @@ func (a *App) renderTerminalGoals(pal components.Palette, pane *ChatPane, tab *C
 			if label == "goal.insert" {
 				label = "goal.copy"
 			}
-			components.GhostButton(pal, a.t(label), icons.copyIcon, pal.TextSecondary, false).Key(key + label).Tooltip(text).OnClick(func() { a.writeClipboardText(text) })
+			components.GhostButton(pal, a.t(label), icons.copyIcon, pal.TextSecondary, false).Key(key + label).Tooltip(tooltipText(text)).OnClick(func() { a.writeClipboardText(text) })
 		}
 		pasteOrCopy("goal.insert", prompt)
 		if objective != "" {

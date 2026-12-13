@@ -702,6 +702,7 @@ func (a *App) applyWindowTheme(c *ui.Context, mode int) {
 	default:
 		c.SetThemes(lightUI, darkUI)
 	}
+	c.SetTooltipStyle(components.TooltipStyle())
 }
 
 // bindFieldEffects registers one-time effects that keep plain struct fields

@@ -105,7 +105,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 		summary = a.t("flow.autoHint")
 	}
 	if summary != "" {
-		ui.Text(truncateRunes(summary, 220)).Tooltip(summary).Style(s.Width(s.Fill), s.FontSize(14), s.TextColor(p.Text))
+		ui.Text(truncateRunes(summary, 220)).Tooltip(tooltipText(summary)).Style(s.Width(s.Fill), s.FontSize(14), s.TextColor(p.Text))
 	}
 	scope := c.scope
 	if scope == "" {

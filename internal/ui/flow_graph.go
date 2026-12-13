@@ -707,7 +707,7 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 	}
 	full := title
 	if i >= firstTask {
-		full = stepTitle(a, f, i)
+		full = stepTooltip(a, f, i)
 	}
 	hoveredSig := panel.ensureHoveredNode()
 	ui.ButtonBase().Key(panel.scope+"-node-"+stepSlug(f, i)).Label(title).Tooltip(full).Disabled(i >= firstTask && panel.run != f).Style(

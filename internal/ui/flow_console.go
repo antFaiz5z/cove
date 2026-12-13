@@ -326,7 +326,7 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 	components.Divider(p)
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 		renderProviderIcon(Provider(role.Provider), 18, p)
-		ui.Text(title).Tooltip(title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.LetterSpacing(components.TrackingHeading), s.FontWeight(components.WeightMedium))
+		ui.Text(title).Tooltip(tooltipText(title)).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.LetterSpacing(components.TrackingHeading), s.FontWeight(components.WeightMedium))
 		state := a.liveNodeState(f, i)
 		color := flowStateColor(p, state)
 		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))

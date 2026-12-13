@@ -50,6 +50,13 @@ func ComposerSurface(pal Palette) ui.Element {
 	)
 }
 
+// TooltipStyle clips overflowing tooltip content inside MyGo's inverse tooltip
+// container. MyGo clamps tall tooltips to the available viewport room without
+// setting Overflow(Clip), which would otherwise let text bleed past the box.
+func TooltipStyle() s.Attr {
+	return s.Of(s.Overflow(s.Clip))
+}
+
 // TooltipSurface supplies the chrome that MyGo leaves to custom tooltip builders.
 func TooltipSurface(pal Palette) s.Attr {
 	return s.Of(
@@ -57,6 +64,7 @@ func TooltipSurface(pal Palette) s.Attr {
 		s.Background(pal.SurfaceMuted),
 		s.BorderWidth(1),
 		s.BorderColor(pal.Border),
+		s.Overflow(s.Clip),
 	)
 }
 

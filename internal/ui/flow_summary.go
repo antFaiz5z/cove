@@ -79,12 +79,12 @@ func (a *App) renderFlowActivity(p components.Palette, f *config.Flow, c *flowCo
 		}
 		ui.Row().Key(c.scope+"-working-"+stepSlug(f, i)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			renderProviderIcon(th.Provider, 15, p)
-			ui.Text(name).Tooltip(stepTitle(a, f, i)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.MaxWidth(s.Percent(40)), s.MinWidth(0), s.SingleLine(true))
+			ui.Text(name).Tooltip(stepTooltip(a, f, i)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.MaxWidth(s.Percent(40)), s.MinWidth(0), s.SingleLine(true))
 			ui.DynamicOn(func() [2]string {
 				a.trackChat(&th.outputRev)
 				return [2]string{a.flowWorkPreview(th), th.Elapsed}
 			}, func(info [2]string) {
-				ui.Text(info[0]).Tooltip(info[0]).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.TextSecondary), s.FontSize(12))
+				ui.Text(info[0]).Tooltip(tooltipText(info[0])).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.TextSecondary), s.FontSize(12))
 				if info[1] != "" {
 					ui.Text(info[1]).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 				}

@@ -78,8 +78,7 @@ func (a *App) renderFlowRerunDialog(p components.Palette, c *flowConsole) {
 		if !canRerunIntegrated(f, d.index) {
 			return
 		}
-		title := stepTitle(a, f, d.index)
-		ui.Text(taskLabel(a, f, d.index)).Tooltip(title).Style(s.FontSize(14), s.TextColor(p.Text), s.Width(s.Fill), s.SingleLine(true))
+		ui.Text(taskLabel(a, f, d.index)).Tooltip(stepTooltip(a, f, d.index)).Style(s.FontSize(14), s.TextColor(p.Text), s.Width(s.Fill), s.SingleLine(true))
 		agentHintText(p, a.t("flow.rerunHint"))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			flowLabel(p, a.t("flow.reassign"))

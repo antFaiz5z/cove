@@ -130,7 +130,7 @@ func (a *App) renderFlowError(p components.Palette, key string, err error) {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
 			txt := ui.Text(summary).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(p.Danger))
 			if hasDetail {
-				tip := truncateRunes(detail, 800)
+				tip := tooltipText(detail)
 				txt.Tooltip(tip)
 				ui.ButtonBase().Key(key+"-toggle").Label(a.t("flow.error.details")).Tooltip(tip).Style(
 					s.Padding(2, 6), s.Radius(8), s.Gap(4), s.Align(s.Center), s.NoShrink(true),

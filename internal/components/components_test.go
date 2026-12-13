@@ -432,3 +432,46 @@ func TestEmptyStatePrimitives(t *testing.T) {
 	}
 	checkCleanSignals(t, tester)
 }
+
+func TestTooltipStyleClipsOverflow(t *testing.T) {
+	pal := NewPalette(false)
+	var tall string
+	for range 16 {
+		tall += "Synthetic overflow line XXXXXXXXXXXXXXXX\n"
+	}
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(UITheme(pal))
+		c.SetTooltipStyle(TooltipStyle())
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Background(pal.BorderStrong), s.Padding(116, 20, 20, 20), s.Align(s.Center),
+		).Children(func() {
+			PrimaryButton(pal, "Tip target", nil).Tooltip(tall)
+		})
+	}, 360, 220)
+
+	btnRect, ok := tester.Find("Tip target")
+	if !ok {
+		t.Fatal("Tip target not found")
+	}
+	before := tester.Image()
+	tester.MoveTo(btnRect.Center())
+	tester.Advance(time.Second)
+	tester.Frame()
+
+	tip, ok := tester.AccessByRole(ui.RoleTooltip, "")
+	if !ok {
+		t.Fatal("expected tooltip role")
+	}
+	after := tester.Image()
+	bandTop := max(int(btnRect.Y+btnRect.H)+14, int(tip.Bounds.Y+tip.Bounds.H)+14)
+	for y := bandTop; y < after.Bounds().Max.Y-4; y++ {
+		for x := int(tip.Bounds.X); x < min(int(tip.Bounds.X+tip.Bounds.W), after.Bounds().Max.X); x++ {
+			if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+				t.Fatalf("expected TooltipStyle to clip overflow, pixel changed at (%d,%d) below %+v", x, y, tip.Bounds)
+			}
+		}
+	}
+	checkCleanSignals(t, tester)
+}

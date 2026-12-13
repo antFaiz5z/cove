@@ -65,7 +65,7 @@ func (a *App) renderTaskChange(p components.Palette, key string, before *config.
 	}
 	title, _, _ := strings.Cut(task.Title, " — ")
 	ui.Column().Key(key).Style(s.Width(s.Fill), s.Background(p.SurfaceMuted), s.Radius(components.RadiusControl)).Children(func() {
-		ui.ButtonBase().Key(key+"-toggle").Label(label+" · "+task.ID).Tooltip(task.ID+" · "+task.Title).Style(
+		ui.ButtonBase().Key(key+"-toggle").Label(label+" · "+task.ID).Tooltip(tooltipText(task.ID+" · "+task.Title)).Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Padding(8, 10), s.Gap(8), s.Radius(components.RadiusControl), s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceActive)), components.HoverTransition,
 		).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {

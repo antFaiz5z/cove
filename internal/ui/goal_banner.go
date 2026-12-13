@@ -63,7 +63,7 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 			if tab.goalExpanded {
 				preview = ""
 			}
-			ui.Text(preview).Tooltip(g.Objective).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(12), style.TextColor(pal.TextSecondary))
+			ui.Text(preview).Tooltip(tooltipText(g.Objective)).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(12), style.TextColor(pal.TextSecondary))
 			a.renderGoalElapsed(pal, t, status == "active")
 			// On restore, allow the CLI to rediscover its commands. An explicitly
 			// empty list means this session no longer accepts goal commands.
