@@ -247,6 +247,10 @@ func recoverIdlePhase(f *config.Flow) {
 	if flowRunning(f) {
 		return
 	}
+	if f.Phase == "resolve" && (f.State == "paused" || f.State == "fix") {
+		f.State, f.Phase = "conflict", "integrate"
+		return
+	}
 	switch f.State {
 	case "plan", "split", "test", "review", "fix":
 		f.Phase = f.State
@@ -770,6 +774,19 @@ func (a *App) flowTurnEnded(th *Thread, m *Message) {
 				a.flowTransition(f)
 				return
 			}
+			if i == flowFix && f.Phase == "resolve" {
+				// Resolution is a proposal, never a normal repair checkpoint (which stages all files).
+				step.Done = m.outcome == ""
+				f.State, f.Phase = "conflict", "integrate"
+				if !step.Done {
+					f.Error = m.lastError
+					if f.Error == "" {
+						f.Error = m.Text
+					}
+				}
+				a.flowTransition(f)
+				return
+			}
 			if m.outcome != "" {
 				a.handleTurnFailure(f, i, m)
 				return
@@ -908,6 +925,9 @@ func (a *App) pauseFlow(f *config.Flow, state string) {
 		s.Previous = s.ThreadID
 		a.stopWorker(s)
 	}
+	if state == "paused" && f.Phase == "resolve" {
+		recoverIdlePhase(f)
+	}
 	a.flowTransition(f)
 	a.refillWorkers(f)
 }
@@ -917,7 +937,18 @@ func (a *App) integrateFlow(f *config.Flow) {
 }
 
 func (a *App) integrateApproved(f *config.Flow, approvedHead string) {
-	if (f.State != "integrate" && f.State != "checkpoint") || a.flowBusy(f) {
+	a.integrateBatch(f, approvedHead, nil)
+}
+
+func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *git.MergePreview) {
+	if a.flowBusy(f) || f.Archived {
+		return
+	}
+	if resolution != nil {
+		if f.State != "conflict" || f.Phase != "integrate" || a.integrationBusy(f) {
+			return
+		}
+	} else if f.State != "integrate" && f.State != "checkpoint" {
 		return
 	}
 	repo := a.repoByID(f.RepoID)
@@ -964,20 +995,41 @@ func (a *App) integrateApproved(f *config.Flow, approvedHead string) {
 			})
 			return
 		}
+		if err == nil && resolution != nil {
+			err = git.CommitResolution(ctx, target, workers, resolution)
+		}
+		resolutionFailed := resolution != nil && err != nil
 		if err == nil {
 			if workers == nil {
 				_, err = git.Commit(ctx, target.Path, target.Branch, "fix: address review feedback", false)
 			} else {
-				err = git.Integrate(ctx, target, workers)
+				remaining := workers
+				if resolution != nil {
+					remaining = workers[resolution.Worker+1:]
+				}
+				err = git.Integrate(ctx, target, remaining)
 			}
 		}
 		a.runOnUI(func() {
 			if a.flow.closed {
 				return
 			}
+			if resolutionFailed {
+				f.State, f.Error = "conflict", err.Error()
+				if errors.Is(err, git.ErrIntegrationConflict) {
+					f.Error = a.t("flow.resolutionChanged")
+				}
+				a.flowTransition(f)
+				return
+			}
 			if err != nil {
 				a.flowFailure(f, err)
 				return
+			}
+			if len(workers) > 0 && f.Steps[flowFix].ThreadID != "" {
+				rememberFlowThread(f, f.Steps[flowFix].ThreadID)
+				f.Steps[flowFix] = config.FlowStep{}
+				f.RepairOwner = ""
 			}
 			f.State = "integrate"
 			if len(workers) > 0 && len(f.Tasks) > 0 {

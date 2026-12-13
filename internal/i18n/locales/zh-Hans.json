@@ -182,6 +182,7 @@
   "flow.quota": "额度不足",
   "flow.conflictFiles": "有 {count} 个文件冲突。解决后请暂存文件并刷新，目标分支未改动。",
   "flow.manualResolve": "在编辑器中处理",
+  "flow.resolutionChanged": "整合内容已变化，请查看最新差异后重新确认。",
   "flow.resolutionReady": "请核对已暂存的整合结果。继续后不会改动目标分支。",
   "flow.commitResolution": "提交解决结果并继续",
   "flow.resolvePrompt": "仅在当前整合 Worktree 中解决以下冲突，保留双方改动。只对已解决的路径执行 git add 或 git rm。不要提交、中止合并、切换分支或推送。说明处理结果。",

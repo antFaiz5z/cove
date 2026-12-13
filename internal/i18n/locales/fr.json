@@ -182,6 +182,7 @@
   "flow.quota": "Quota atteint",
   "flow.conflictFiles": "Fichiers en conflit ({count}). Résolvez les conflits, indexez les fichiers et actualisez. La branche cible reste intacte.",
   "flow.manualResolve": "Ouvrir dans l’éditeur",
+  "flow.resolutionChanged": "La fusion a changé. Vérifiez les différences avant de confirmer à nouveau.",
   "flow.resolutionReady": "Vérifiez la fusion indexée. La branche cible restera intacte.",
   "flow.commitResolution": "Valider la résolution et continuer",
   "flow.resolvePrompt": "Résolvez uniquement ces conflits dans le Worktree d’intégration actuel en préservant les deux contributions. Indexez uniquement les chemins résolus avec git add ou git rm. Ne faites ni commit ni push, n’annulez pas la fusion et ne changez pas de branche. Résumez le résultat.",

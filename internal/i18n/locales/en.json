@@ -182,6 +182,7 @@
   "flow.quota": "Quota limit",
   "flow.conflictFiles": "Conflicting files ({count}). Resolve and stage the files, then refresh. The target branch is unchanged.",
   "flow.manualResolve": "Open in editor",
+  "flow.resolutionChanged": "The merge changed. Review the updated diff before confirming again.",
   "flow.resolutionReady": "Review the staged merge before continuing. The target branch stays unchanged.",
   "flow.commitResolution": "Commit resolution and continue",
   "flow.resolvePrompt": "Resolve only the listed conflicts in the current integration worktree, preserving both contributions. Stage only resolved paths with git add or git rm. Do not commit, abort the merge, switch branches or push. Report the resolution.",

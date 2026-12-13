@@ -182,6 +182,7 @@
   "flow.quota": "한도 초과",
   "flow.conflictFiles": "충돌 파일 {count}개. 해결한 파일을 스테이징한 뒤 새로 고치세요. 대상 브랜치는 변경되지 않았습니다.",
   "flow.manualResolve": "편집기에서 열기",
+  "flow.resolutionChanged": "병합 내용이 변경되었습니다. 최신 변경 사항을 검토한 후 다시 확인하세요.",
   "flow.resolutionReady": "스테이징된 통합 결과를 확인하세요. 대상 브랜치는 변경되지 않습니다.",
   "flow.commitResolution": "해결 결과 커밋 후 계속",
   "flow.resolvePrompt": "현재 통합 Worktree에서 아래 충돌만 해결하고 양쪽 변경 사항을 유지하세요. 해결한 경로만 git add 또는 git rm으로 스테이징하세요. 커밋, 병합 중단, 브랜치 전환 또는 푸시하지 마세요. 결과를 보고하세요.",

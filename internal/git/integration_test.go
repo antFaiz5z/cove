@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -104,5 +105,86 @@ func TestFastForwardBranch(t *testing.T) {
 		if head, err := BranchHead(ctx, root, branch); err != nil || head != rev || HeadSHA(ctx, root) != main {
 			t.Fatal("wrong branch updated", branch)
 		}
+	}
+}
+
+func TestIntegrationConflictRetry(t *testing.T) {
+	ctx := t.Context()
+	root := initSyntheticRepo(t)
+	create := func(branch string) Checkout {
+		b, path, _, err := CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "tree"), branch, "main", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Checkout{Path: path, Branch: b}
+	}
+	target := create("integration")
+	workers := []Checkout{create("first"), create("second")}
+	for _, tree := range workers {
+		if err := os.WriteFile(filepath.Join(tree.Path, "shared sample.txt"), []byte(tree.Branch+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 2 {
+		if err := Integrate(ctx, target, workers); !errors.Is(err, ErrIntegrationConflict) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+
+	preview, err := InspectMerge(ctx, target, workers)
+	if err != nil || preview.Tree != "" || preview.Incoming != HeadSHA(ctx, workers[1].Path) || len(preview.Files) != 1 || preview.Files[0].Path != "shared sample.txt" {
+		t.Fatalf("unexpected conflict: %+v %v", preview, err)
+	}
+	if err := CommitResolution(ctx, target, workers, preview); err == nil {
+		t.Fatal("committed unresolved index")
+	}
+	stage := func(text string) {
+		t.Helper()
+		if text != "" {
+			if err := os.WriteFile(filepath.Join(target.Path, "shared sample.txt"), []byte(text+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := runGit(ctx, target.Path, "add", "shared sample.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage("")
+	if _, err = InspectMerge(ctx, target, workers); err == nil {
+		t.Fatal("accepted staged conflict markers")
+	}
+	stage("both")
+	preview, err = InspectMerge(ctx, target, workers)
+	if err != nil || preview.Tree == "" || len(preview.Files) != 1 || preview.Files[0].NewContent != "both\n" {
+		t.Fatalf("bad preview %+v: %v", preview, err)
+	}
+	stage("later")
+	if err := CommitResolution(ctx, target, workers, preview); err == nil {
+		t.Fatal("accepted stale confirmation")
+	}
+	if _, err = InspectMerge(ctx, target, workers[:1]); err == nil {
+		t.Fatal("unrelated merge accepted")
+	}
+	stage("both")
+	for _, tree := range []Checkout{workers[0], target} {
+		extra := filepath.Join(tree.Path, "unrelated.txt")
+		if err := os.WriteFile(extra, []byte("later"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CommitResolution(ctx, target, workers, preview); err == nil {
+			t.Fatalf("continued with unrelated edits on %s", tree.Branch)
+		}
+		if err := os.Remove(extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CommitResolution(ctx, target, workers, preview); err != nil {
+		t.Fatal(err)
+	}
+	if err := Integrate(ctx, target, workers); err != nil {
+		t.Fatal(err)
+	}
+	if !IsAncestor(ctx, target.Path, preview.Incoming, "HEAD") {
+		t.Fatal("missing worker commit")
 	}
 }

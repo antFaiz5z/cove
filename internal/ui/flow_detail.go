@@ -108,6 +108,10 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 		a.renderFlowDecision(p, f, panel, state)
 		return
 	}
+	if state == "conflict" && f.Phase == "integrate" {
+		a.renderIntegrationConflict(p, f, scope)
+		return
+	}
 	// The results view already shows the full finding alongside its report.
 	if state == "revise" && (panel.view.Get() != 2 || f.Phase == "verify") {
 		a.renderFlowFinding(p, f, panel)
@@ -214,6 +218,20 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 		primaryAction := func(key string, fn func()) {
 			components.PrimaryButton(p, a.t("flow."+key), nil).Key(scope + "-action-" + key).OnClick(fn)
 		}
+		retest := func() {
+			a.flowConfirm(p, scope+"-retest", a.t("flow.retest"), func() {
+				if a.flowBusy(f) {
+					return
+				}
+				f.State = "verify"
+				f.Reviewed = ""
+				f.Steps[flowTest].Done = false
+				f.Steps[flowTest].Backup = ""
+				f.Steps[flowReview].Done = false
+				f.Steps[flowReview].Backup = ""
+				a.verifyFlow(f)
+			})
+		}
 		start := func() { a.startFlow(f, "build") }
 		edit := func() {
 			if panel.inline {
@@ -277,18 +295,7 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			return
 		case "merge":
-			a.flowConfirm(p, "retest-"+f.ID, a.t("flow.retest"), func() {
-				if a.flowBusy(f) {
-					return
-				}
-				f.State = "verify"
-				f.Reviewed = ""
-				f.Steps[flowTest].Done = false
-				f.Steps[flowTest].Backup = ""
-				f.Steps[flowReview].Done = false
-				f.Steps[flowReview].Backup = ""
-				a.verifyFlow(f)
-			})
+			retest()
 			action("finish", func() { f.State = "done"; a.flowTransition(f) })
 			ui.Box().Style(s.Grow(1))
 			a.flowConfirmPrimary(p, "merge-"+f.ID, a.t("flow.localMerge")+" · "+f.Base, func() { a.mergeFlow(f) })
@@ -301,6 +308,10 @@ func (a *App) renderFlowGate(p components.Palette, f *config.Flow, panel *flowCo
 		case "verify":
 			a.flowConfirmPrimary(p, "check-"+f.ID, a.t("flow.verify"), func() { a.verifyFlow(f) })
 		case "accept", "revise":
+			// An unavailable test environment can recover without a code change.
+			if state == "revise" && f.Phase == "test" && f.RepairOwner == "" {
+				retest()
+			}
 			if f.Phase == "verify" {
 				a.flowConfirmPrimary(p, "check-"+f.ID, a.t("flow.verify"), func() { f.State = "verify"; a.verifyFlow(f) })
 			}

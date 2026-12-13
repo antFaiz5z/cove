@@ -182,6 +182,7 @@
   "flow.quota": "Sin cuota",
   "flow.conflictFiles": "Archivos en conflicto ({count}). Resuelve los conflictos, prepara los archivos y actualiza. La rama de destino sigue intacta.",
   "flow.manualResolve": "Abrir en el editor",
+  "flow.resolutionChanged": "La fusión ha cambiado. Revisa las diferencias antes de volver a confirmar.",
   "flow.resolutionReady": "Revisa la integración preparada. La rama de destino no cambiará.",
   "flow.commitResolution": "Confirmar resolución y continuar",
   "flow.resolvePrompt": "Resuelve solo estos conflictos en el Worktree de integración actual y conserva ambos aportes. Prepara solo las rutas resueltas con git add o git rm. No hagas commit ni push, no abortes la fusión ni cambies de rama. Informa del resultado.",

@@ -50,15 +50,16 @@ func (c Checkout) Validate(ctx context.Context, root string) error {
 }
 
 func (c Checkout) CleanHead(ctx context.Context) (string, error) {
+	// A conflicted index is dirty too. Preserve the actionable merge state on retry.
+	if _, err := runGit(ctx, c.Path, "rev-parse", "--verify", "MERGE_HEAD"); err == nil {
+		return "", ErrIntegrationConflict
+	}
 	status, err := runGit(ctx, c.Path, "status", "--porcelain")
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(status) != "" {
 		return "", fmt.Errorf("uncommitted changes: %s", c.Path)
-	}
-	if _, err := runGit(ctx, c.Path, "rev-parse", "--verify", "MERGE_HEAD"); err == nil {
-		return "", ErrIntegrationConflict
 	}
 	rev := HeadSHA(ctx, c.Path)
 	if rev == "" {

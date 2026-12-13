@@ -37,7 +37,7 @@ func nodeState(f *config.Flow, i int) string {
 		switch f.State {
 		case "revise", "ciFail":
 			return "revise"
-		case "test", "verify", "checking", "fix", "checkpoint":
+		case "test", "verify", "checking", "fix", "checkpoint", "conflict":
 			return f.State
 		case "accept", "merge", "merged", "done", "ciPass", "ciNone", "ciWait":
 			return "done"
@@ -297,7 +297,7 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 
 func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowConsole, i int, width float32) {
 	session := i
-	if i == ownerIndex(f, f.RepairOwner) && f.Steps[flowFix].ThreadID != "" && (f.Phase == "fix" || f.State == "checkpoint") {
+	if i == ownerIndex(f, f.RepairOwner) && f.Steps[flowFix].ThreadID != "" && (f.Phase == "fix" || f.Phase == "resolve" || f.State == "conflict" || f.State == "checkpoint") {
 		session = flowFix
 	} else if i == flowReview && f.Steps[flowTest].Running {
 		session = flowTest

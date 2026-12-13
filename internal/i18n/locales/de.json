@@ -182,6 +182,7 @@
   "flow.quota": "Kontingentlimit",
   "flow.conflictFiles": "Dateien mit Konflikten ({count}). Konflikte lösen, Dateien vormerken und aktualisieren. Der Zielbranch bleibt unverändert.",
   "flow.manualResolve": "Im Editor öffnen",
+  "flow.resolutionChanged": "Die Zusammenführung hat sich geändert. Prüfe die Änderungen vor der erneuten Bestätigung.",
   "flow.resolutionReady": "Prüfe die vorgemerkte Zusammenführung. Der Zielbranch bleibt unverändert.",
   "flow.commitResolution": "Lösung committen und fortfahren",
   "flow.resolvePrompt": "Löse nur die folgenden Konflikte im aktuellen Integrations-Worktree und behalte beide Beiträge bei. Merke nur gelöste Pfade mit git add oder git rm vor. Kein Commit, Push, Merge-Abbruch oder Branchwechsel. Berichte über das Ergebnis.",
