@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"cove/internal/components"
 	"cove/internal/config"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestFlowDeliverPRTitleNoNilPanicAndIsolatedPerFlow(t *testing.T) {
@@ -765,5 +767,106 @@ func TestFlowPageToastViewportPosition(t *testing.T) {
 	gotCenter := rect.X + rect.W/2
 	if diff := gotCenter - wantCenter; diff < -40 || diff > 40 {
 		t.Fatalf("toast on flow page not centered beside left rail: center=%v want~%v", gotCenter, wantCenter)
+	}
+}
+
+func TestFlowPickerStaysOpenAcrossFlowRevAndEscapeCloses(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.goFlow("center")
+	tt.Frame()
+	if err := tt.Click(a.t("flow.states")); err != nil {
+		t.Fatalf("open state filter picker: %v", err)
+	}
+	if !a.flowPickerOpen("flow-filter").Peek() {
+		t.Fatal("expected state filter picker to be open")
+	}
+	// Background workflow updates bump flowRev; open pickers must stay open.
+	a.flowChanged()
+	tt.Frame()
+	if !a.flowPickerOpen("flow-filter").Peek() {
+		t.Fatal("state filter picker snapped shut on background flowRev")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.flowPickerOpen("flow-filter").Peek() {
+		t.Fatal("Escape did not close open flow picker")
+	}
+}
+
+func TestFlowEscapeNavigationPreservesHiddenWorkspaceEdit(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	tab := a.activeTab()
+	tab.edit = &messageEdit{target: &Message{ID: "msg-1"}}
+	a.goFlow("center")
+	a.flow.search.Set("sample")
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.flow.search.Peek() != "" {
+		t.Fatalf("Escape should clear board search, got %q", a.flow.search.Peek())
+	}
+	if tab.edit == nil {
+		t.Fatal("Escape on flow page cancelled hidden workspace message edit")
+	}
+	a.editFlow(nil, nil)
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.flow.page != "center" {
+		t.Fatalf("Escape on new flow page should return to center, got %q", a.flow.page)
+	}
+}
+
+func TestLiveNodeStateAndMemberEmptyCopy(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	repo := Repo{ID: "repo-live", Name: "sample", Path: t.TempDir(), BaseBranch: "main"}
+	a.Repos = []Repo{repo}
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(repo, "Check approval propagation", [4]config.AgentRole{role, role, role, role})
+	f.State = "build"
+	f.Phase = "build"
+	f.Steps[flowPlan].Done = true
+	worker := &Thread{
+		ID:     "th-worker-auth",
+		Status: StatusWaiting,
+		Messages: []*Message{{
+			ID:        "m-auth",
+			Approvals: []*ApprovalCard{{ID: "ap-1", State: ApprovalPending, Headline: "Run tests"}},
+		}},
+	}
+	a.Threads = append(a.Threads, worker)
+	f.Steps[flowFront] = config.FlowStep{ThreadID: worker.ID, Running: true}
+
+	if got := a.liveNodeState(f, flowFront); got != "authorize" {
+		t.Fatalf("liveNodeState = %q, want authorize", got)
+	}
+	if got := a.memberEmptyCopy(f, flowPlan); got != a.t("flow.done") {
+		t.Fatalf("memberEmptyCopy on completed step without thread = %q, want %q", got, a.t("flow.done"))
+	}
+	if got := a.memberEmptyCopy(f, flowBack); got != a.t("flow.beforeStart") {
+		t.Fatalf("memberEmptyCopy on not-started step = %q, want %q", got, a.t("flow.beforeStart"))
+	}
+}
+
+func TestFlowStateBadgeSemanticColors(t *testing.T) {
+	p := components.NewPalette(false)
+	for _, neutral := range []string{"ready", "queuedTask", "skipped", "cancelled", "archived"} {
+		if got := flowStateColor(p, neutral); got != p.TextMuted {
+			t.Errorf("flowStateColor(%q) = %v, want TextMuted", neutral, got)
+		}
+		if got := flowStateBg(p, neutral); got != p.SurfaceMuted {
+			t.Errorf("flowStateBg(%q) = %v, want SurfaceMuted", neutral, got)
+		}
+	}
+	for _, danger := range []string{"failed", "conflict", "quota", "ciFail"} {
+		if got := flowStateColor(p, danger); got != p.Danger {
+			t.Errorf("flowStateColor(%q) = %v, want Danger", danger, got)
+		}
+	}
+	if got := flowStateColor(p, "ciPass"); got != p.Success {
+		t.Errorf("flowStateColor(ciPass) = %v, want Success", got)
 	}
 }

@@ -32,23 +32,28 @@ type flowDiffKey struct {
 type flowWorkspace struct {
 	initialMember int
 	// A single user-authorized repair turn, never restored from preferences.
-	autoFix       map[*config.Flow]repairGrant
-	workerCap     int
-	plan          []planRow
-	launches      map[*config.FlowStep]*int
-	prTitles      map[string]*ui.Signal[string]
-	diffCache     map[flowDiffKey][]*DiffFile
-	diffSelected  map[string]*ui.Signal[string]
-	check         *ui.Signal[string]
-	checks        map[*config.Flow]context.CancelFunc
-	verifyErrors  map[*config.Flow]string
-	roles         []config.AgentRole
-	runs          []*config.Flow
-	page          string
-	selected      *config.Flow
-	detailBack    string
-	library       agentLibrary
-	inboxCategory *ui.Signal[int]
+	autoFix         map[*config.Flow]repairGrant
+	workerCap       int
+	plan            []planRow
+	launches        map[*config.FlowStep]*int
+	prTitles        map[string]*ui.Signal[string]
+	diffCache       map[flowDiffKey][]*DiffFile
+	diffSelected    map[string]*ui.Signal[string]
+	check           *ui.Signal[string]
+	checks          map[*config.Flow]context.CancelFunc
+	verifyErrors    map[*config.Flow]string
+	roles           []config.AgentRole
+	runs            []*config.Flow
+	page            string
+	selected        *config.Flow
+	detailBack      string
+	library         agentLibrary
+	inboxCategory   *ui.Signal[int]
+	inboxCollapsed  *ui.Signal[bool]
+	inboxQuery      *ui.Signal[string]
+	agentsCollapsed *ui.Signal[bool]
+	boardView       *ui.Signal[int]
+	pickers         map[string]*ui.Signal[bool]
 	roleForm
 	search          *ui.Signal[string]
 	inlineRole      bool
@@ -58,6 +63,36 @@ type flowWorkspace struct {
 	closed          bool
 	ctx             context.Context
 	cancel          context.CancelFunc
+}
+
+func (a *App) flowPickerOpen(key string) *ui.Signal[bool] {
+	if a.flow.pickers == nil {
+		a.flow.pickers = make(map[string]*ui.Signal[bool])
+	}
+	sig, ok := a.flow.pickers[key]
+	if !ok {
+		sig = ui.NewSignal(false)
+		a.flow.pickers[key] = sig
+	}
+	return sig
+}
+
+func (a *App) closeFlowPickers() bool {
+	closed := false
+	for _, sig := range a.flow.pickers {
+		if sig.Peek() {
+			sig.Set(false)
+			closed = true
+		}
+	}
+	return closed
+}
+
+func (a *App) flowBoardViewSig() *ui.Signal[int] {
+	if a.flow.boardView == nil {
+		a.flow.boardView = ui.NewSignal(0)
+	}
+	return a.flow.boardView
 }
 
 // Initialize on the UI thread before starting workers so Close always sees the cancel function.

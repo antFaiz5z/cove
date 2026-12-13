@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -90,11 +91,15 @@ func (a *App) renderTeamMentions(p components.Palette, key string, team *chatTea
 			return
 		}
 
-		components.Inset(p).Key(key+"-suggest").Style(s.Width(s.Fill), s.Padding(4), s.Gap(2)).Children(func() {
-			ui.ScrollView().TrackScroll(scroll).Style(s.Width(s.Fill), s.MaxHeight(150)).Children(func() {
+		components.Inset(p).Key(key+"-suggest").Style(s.Width(s.Fill), s.Padding(4), s.Gap(2), components.DisclosureTransition).Children(func() {
+			ui.ScrollView().Key(key+"-suggest-scroll").TrackScroll(scroll).Style(s.Width(s.Fill), s.MaxHeight(150)).Children(func() {
 				for i := range items {
 					item := items[i]
-					row := ui.ButtonBase().Label(item.handle).Key(key+"-"+item.handle).KeepFocus().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 9), s.Radius(8), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceHover))).OnClick(func() { pick(i) })
+					row := ui.ButtonBase().Label(item.handle).Key(fmt.Sprintf("%s-m-%d-%s", key, i, item.handle)).KeepFocus().Style(
+						s.Width(s.Fill), s.Height(30), s.Padding(0, 9), s.Radius(8),
+						s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(p.SurfaceHover)), components.HoverTransition,
+					).OnClick(func() { pick(i) })
 					if i == idx {
 						row.Style(s.Background(p.SurfaceActive))
 					}
@@ -103,7 +108,7 @@ func (a *App) renderTeamMentions(p components.Palette, key string, team *chatTea
 						ui.Text(item.handle).Style(s.TextColor(p.Text), s.FontSize(13), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
 						agentCaption(p, item.detail)
 						if i == idx {
-							agentCaption(p, "↵")
+							components.Keycap(p, "↵", false)
 						}
 					})
 				}
@@ -112,7 +117,13 @@ func (a *App) renderTeamMentions(p components.Palette, key string, team *chatTea
 	})
 	return func(k ui.TextKey) bool {
 		idx := selected.Peek()
-		if k.Mods != 0 || idx < 0 || len(items) == 0 || previous != k.Text() {
+		if idx < 0 || len(items) == 0 || previous != k.Text() {
+			return false
+		}
+		if k.Mods != 0 {
+			if k.Key == ui.KeyLeft || k.Key == ui.KeyRight || k.Key == ui.KeyUp || k.Key == ui.KeyDown {
+				selected.Set(-1)
+			}
 			return false
 		}
 		left, right := (*area).TextSelection()

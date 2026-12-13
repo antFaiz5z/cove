@@ -57,21 +57,23 @@ func (a *App) renderFlowConsole(p components.Palette, f *config.Flow) {
 			ui.Dynamic(func() {
 				a.sig.flowRev.Get()
 				th := a.threadByID(f.Steps[flowPlan].ThreadID)
-				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 16), s.Gap(8), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+				canLead := th != nil && canMessageStep(f, flowPlan)
+				if !canLead {
+					return
+				}
+				ui.Row().Key("flow-lead-bar-"+f.ID).Style(s.Width(s.Fill), s.Padding(8, 16), s.Gap(8), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
 					a.renderMemberPicker(p, f, panel)
-					if th != nil && canMessageStep(f, flowPlan) {
-						a.renderFlowComposer(p, f, panel, flowPlan, th, true)
-					} else {
-						ui.Box().Style(s.Grow(1))
-					}
-					if !panel.open.Get() {
-						components.SecondaryButton(p, a.t("flow.showMember"), icons.split).OnClick(func() { panel.open.Set(true) })
-					}
+					a.renderFlowComposer(p, f, panel, flowPlan, th, true)
 				})
 			})
 		})
 		ui.Show(panel.open.Get, func() {
-			ui.Column().Key("flow-inspector").Style(s.Width(s.Percent(32)), s.MinWidth(290), s.MaxWidth(440), s.Height(s.Fill), s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.BorderSubtle), s.Background(p.Stage), s.Padding(16), s.Gap(12)).Children(func() {
+			ui.Column().Key("flow-inspector").Style(
+				s.Width(s.Percent(32)), s.MinWidth(290), s.MaxWidth(440), s.Height(s.Fill),
+				s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.BorderSubtle), s.Background(p.Stage),
+				s.Padding(16), s.Gap(12),
+				components.SidePanelRightTransition,
+			).Children(func() {
 				ui.Dynamic(func() { a.sig.flowRev.Get(); a.renderFlowConversation(p, f, panel) })
 			})
 		})
@@ -87,7 +89,7 @@ func (a *App) renderMemberPicker(p components.Palette, f *config.Flow, c *flowCo
 		}
 		opts = append(opts, flowOption{fmt.Sprint(j), "@ " + name})
 	}
-	flowPickerLabeled(p, "target", fmt.Sprint(c.member.Peek()), "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
+	a.flowPickerLabeled(p, "target", fmt.Sprint(c.member.Get()), "@", opts, func(id string) { var target int; fmt.Sscan(id, &target); c.inspect(target) })
 }
 
 func flowOrder(f *config.Flow) []int {
@@ -170,8 +172,9 @@ func canMessageStep(f *config.Flow, i int) bool {
 }
 
 func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel *flowConsole) {
+	order := flowOrder(f)
 	i := panel.member.Get()
-	if i < 0 || i >= firstTask+len(f.Tasks) {
+	if !slices.Contains(order, i) {
 		i = flowPlan
 	}
 	step := stepAt(f, i)
@@ -181,13 +184,14 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 	if i == flowPlan {
 		title = a.t("flow.lead")
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		flowLabel(p, a.t("flow.conversation"))
-		ui.Box().Style(s.Grow(1))
-		order := flowOrder(f)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+		ui.Text(a.t("flow.conversation")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 		pos := slices.Index(order, i)
 		if pos < 0 {
 			pos = 0
+		}
+		if len(order) > 1 {
+			ui.Text(fmt.Sprintf("%d/%d", pos+1, len(order))).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(p.TextMuted), s.NoShrink(true))
 		}
 		for _, dir := range []int{-1, 1} {
 			label, icon := a.t("flow.prevMember"), icons.chevronL
@@ -198,7 +202,9 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 				if len(order) == 0 {
 					return
 				}
-				panel.inspect(order[(pos+dir+len(order))%len(order)])
+				// Preserve the active Chat/Changes tab while stepping through members.
+				panel.member.Set(order[(pos+dir+len(order))%len(order)])
+				panel.open.Set(true)
 			})
 		}
 		components.IconButton(p, a.t("flow.closeMember"), icons.closeX, false).Key("close-member").Tooltip(a.t("flow.closeMember")).OnClick(func() { panel.open.Set(false) })
@@ -206,39 +212,47 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 	components.Divider(p)
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 		renderProviderIcon(Provider(role.Provider), 18, p)
-		ui.Text(title).Tooltip(title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.FontWeight(components.WeightMedium))
-		state := nodeState(f, i)
+		ui.Text(title).Tooltip(title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(p.Text), s.FontSize(14), s.LetterSpacing(components.TrackingHeading), s.FontWeight(components.WeightMedium))
+		state := a.liveNodeState(f, i)
 		color := flowStateColor(p, state)
 		components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 	})
 	agentCaption(p, joinNotificationParts(modelLabelFor(Provider(role.Provider)), role.Model))
 	if th != nil {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(p.TextMuted))
-			ui.Text(th.Branch).Tooltip(th.Branch).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Font(p.EffectiveMonoFont()), s.TextColor(p.TextMuted), s.FontSize(12))
-			components.GhostButton(p, a.t("flow.session"), icons.arrowRight, p.TextSecondary, false).OnClick(func() { a.openFlowThread(th.ID) })
+			if th.Branch != "" {
+				ui.Icon(icons.branch).Style(s.FontSize(13), s.TextColor(p.TextMuted), s.NoShrink(true))
+				ui.Text(th.Branch).Tooltip(th.Branch).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Font(p.EffectiveMonoFont()), s.TextColor(p.TextMuted), s.FontSize(12))
+			} else {
+				ui.Box().Style(s.Grow(1))
+			}
+			components.GhostButton(p, a.t("flow.session"), icons.arrowRight, p.TextSecondary, false).Key("open-session-" + stepSlug(f, i)).OnClick(func() { a.openFlowThread(th.ID) })
 		})
 	}
-	components.Segmented(p, panel.tab, false, a.t("flow.chatTab"), a.t("flow.memberChanges"))
+	components.Segmented(p, panel.tab, true, a.t("flow.chatTab"), a.t("flow.memberChanges"))
 	ui.ScrollView().Key("conversation-"+stepSlug(f, i)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
 		ui.Dynamic(func() {
-			if th == nil {
-				ui.Text(a.t("flow.beforeStart")).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
-				return
-			}
-			// Keep Changes tab independent of chatRev so streaming tokens never
-			// restart git diff or collapse an expanded file diff.
+			// Allow viewing committed review diffs even if the step's live thread was cleaned up.
 			if panel.tab.Get() == 1 {
 				scope := "inspector-" + stepSlug(f, i)
 				if (i == flowReview || i == flowTest) && f.Reviewed != "" {
 					a.renderFlowDiff(p, f, scope)
-				} else {
-					ui.Dynamic(func() {
-						trackRev(&th.turnRev)
-						a.trackChat(&th.outputRev)
-						a.renderMemberFiles(p, th, scope)
-					})
+					return
 				}
+				if th == nil {
+					ui.Text(a.memberEmptyCopy(f, i)).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
+					return
+				}
+				// Keep Changes tab independent of chatRev so streaming tokens never
+				// restart git diff or collapse an expanded file diff.
+				ui.Dynamic(func() {
+					trackRev(&th.turnRev)
+					a.renderMemberFiles(p, th, scope)
+				})
+				return
+			}
+			if th == nil {
+				ui.Text(a.memberEmptyCopy(f, i)).Style(s.Width(s.Fill), s.TextColor(p.TextMuted), s.FontSize(13))
 				return
 			}
 			ui.Dynamic(func() {
@@ -364,13 +378,40 @@ func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *fl
 				return false
 			})
 		area.Key("note-"+stepSlug(f, i)).Label(a.t("flow.message")).
-			Style(s.Width(s.Fill), s.Padding(10, 12), s.FontSize(13), s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl))
+			Style(
+				s.Width(s.Fill), s.Padding(10, 12), s.FontSize(13),
+				s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted),
+				s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border),
+				s.Radius(components.RadiusControl),
+				s.Hover(s.BorderColor(p.BorderStrong)),
+				s.Focused(s.BorderColor(p.BorderStrong)),
+				components.HoverTransition,
+			)
 	}
 	if lead {
-		components.IconButton(p, a.t("flow.sendLead"), icons.send, false).Key("send-lead").Tooltip(a.t("chat.send")).OnClick(send)
+		components.IconButton(p, a.t("flow.sendLead"), icons.send, false).Key("send-lead").Tooltip(a.t("chat.send")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(send)
 	} else {
-		components.PrimaryButton(p, a.t("chat.send"), icons.send).Key("send-note").OnClick(send)
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+			components.PrimaryButton(p, a.t("chat.send"), icons.send).Key("send-note").Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(send)
+		})
 	}
+}
+
+func (a *App) memberEmptyCopy(f *config.Flow, i int) string {
+	step := stepAt(f, i)
+	if step.Skipped {
+		return a.t("flow.skipped")
+	}
+	if step.ThreadID != "" {
+		return a.t("flow.missing")
+	}
+	if step.Done || nodeState(f, i) == "done" {
+		return a.t("flow.done")
+	}
+	if f.State == "cancelled" {
+		return a.t("flow.cancelled")
+	}
+	return a.t("flow.beforeStart")
 }
 
 func (a *App) renderMemberFiles(p components.Palette, th *Thread, scope string) {

@@ -219,7 +219,7 @@ func (a *App) renderPlanRows(p components.Palette, f *config.Flow) {
 					if len(row.deps) > 0 {
 						ui.Text(strings.Join(row.deps, ", ")).Style(s.SingleLine(true), s.MinWidth(0), s.TextColor(p.TextSecondary), s.FontSize(12))
 					}
-					flowPicker(p, key+"-deps", a.t("flow.dependencies"), deps, func(id string) {
+					a.flowPicker(p, key+"-deps", a.t("flow.dependencies"), deps, func(id string) {
 						if j := slices.Index(row.deps, id); j >= 0 {
 							row.deps = slices.Delete(row.deps, j, j+1)
 						} else {
@@ -262,14 +262,14 @@ func (a *App) renderRunOptions(p components.Palette, f *config.Flow) {
 			n := fmt.Sprint(i)
 			limits = append(limits, flowOption{n, n})
 		}
-		flowPicker(p, "flow-parallel", fmt.Sprint(workerLimit(f)), limits, func(v string) { fmt.Sscan(v, &f.Parallel); changed() })
+		a.flowPicker(p, "flow-parallel", fmt.Sprint(workerLimit(f)), limits, func(v string) { fmt.Sscan(v, &f.Parallel); changed() })
 		ui.Box().Style(s.Grow(1))
 		flowLabel(p, a.t("flow.backup"))
 		opts := []flowOption{{"", a.t("flow.off")}}
 		for _, agent := range a.selectableAgents() {
 			opts = append(opts, flowOption{string(agent.Provider), agent.Label})
 		}
-		flowPicker(p, "flow-backup", f.Fallback, opts, func(v string) { f.Fallback = v; changed() })
+		a.flowPicker(p, "flow-backup", f.Fallback, opts, func(v string) { f.Fallback = v; changed() })
 	})
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
 		flowLabel(p, a.t("flow.budget"))
@@ -277,7 +277,7 @@ func (a *App) renderRunOptions(p components.Palette, f *config.Flow) {
 		for _, n := range []int{10, 50, 100, 500, 1000} {
 			budgets = append(budgets, flowOption{fmt.Sprint(n * 1000), fmt.Sprint(n) + "k"})
 		}
-		flowPicker(p, "flow-budget", fmt.Sprint(f.TokenBudget), budgets, func(id string) { fmt.Sscan(id, &f.TokenBudget); changed() })
+		a.flowPicker(p, "flow-budget", fmt.Sprint(f.TokenBudget), budgets, func(id string) { fmt.Sscan(id, &f.TokenBudget); changed() })
 	})
 	if f.TokenBudget > 0 {
 		ui.Text(a.t("flow.budgetHint")).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))

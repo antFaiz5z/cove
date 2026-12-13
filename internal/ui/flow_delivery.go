@@ -11,6 +11,7 @@ import (
 	"cove/internal/git"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func (a *App) deliverFlow(f *config.Flow, action string) {
@@ -89,10 +90,12 @@ func (a *App) flowPRBody(f *config.Flow) string {
 func (a *App) renderFlowDelivery(p components.Palette, f *config.Flow, state string) {
 	if f.PRNumber > 0 {
 		url := fmt.Sprintf("https://github.com/%s/pull/%d", f.PRRepo, f.PRNumber)
-		components.SecondaryButton(p, url, icons.chevronR).Key("open-pr-" + f.ID).OnClick(func() { a.openExternalURL(url) })
-		if state == "merge" {
-			a.flowConfirm(p, "update-pr-"+f.ID, a.t("flow.updatePR"), func() { a.deliverFlow(f, "publish") })
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			components.SecondaryButton(p, fmt.Sprintf("PR #%d", f.PRNumber), icons.external).Key("open-pr-" + f.ID).Tooltip(url).OnClick(func() { a.openExternalURL(url) })
+			if state == "merge" {
+				a.flowConfirm(p, "update-pr-"+f.ID, a.t("flow.updatePR"), func() { a.deliverFlow(f, "publish") })
+			}
+		})
 		return
 	}
 	if state != "merge" {
@@ -102,9 +105,16 @@ func (a *App) renderFlowDelivery(p components.Palette, f *config.Flow, state str
 	if repo == nil || repo.RemoteHost != "github.com" || repo.RemoteSlug == "" {
 		return
 	}
+	branch := a.flowCheckout(f, 0).Branch
+	if branch == "" {
+		branch = f.Base
+	}
+	meta := repo.RemoteSlug + " · " + branch + " → " + f.Base + " · " + truncateRunes(f.Reviewed, 10)
 	components.Inset(p).Style(s.Padding(12), s.Gap(8)).Children(func() {
-		flowLabel(p, repo.RemoteSlug+" · "+a.flowCheckout(f, 0).Branch+" → "+f.Base+" · "+truncateRunes(f.Reviewed, 10))
+		ui.Text(meta).Tooltip(meta).Style(s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.TextSecondary))
 		components.TextField(p, "pr-title-"+f.ID, a.flowPRTitle(f), a.t("flow.prTitle"))
-		a.flowConfirm(p, "publish-"+f.ID, a.t("flow.publish"), func() { a.deliverFlow(f, "publish") })
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+			a.flowConfirm(p, "publish-"+f.ID, a.t("flow.publish"), func() { a.deliverFlow(f, "publish") })
+		})
 	})
 }

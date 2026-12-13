@@ -41,10 +41,22 @@ func flowNeedsAction(state string) bool {
 	return state == "ciPass" || flowLane(state) == 4 || state == "confirm" || state == "accept" || state == "merge"
 }
 
-func (a *App) goFlow(page string) {
+func (a *App) closeTransientMenus() {
+	a.closeTabContextMenu()
+	a.closeSessionMenu()
 	a.closeRepoMenu()
+	a.closeFontPicker()
 	a.closeModelPicker()
+	a.closeFlowPickers()
 	a.SimplePicker.Open = false
+	a.LangPicker.Open = false
+}
+
+func (a *App) goFlow(page string) {
+	a.closeTransientMenus()
+	if page != "role" {
+		a.flow.inlineRole = false
+	}
 	if page == "inbox" {
 		// Back from a workflow returns to its category. A fresh visit shows all items.
 		if a.flow.inboxCategory == nil {
@@ -143,12 +155,16 @@ func (a *App) renderFlowRail(p components.Palette) {
 		ui.Box().DragWindow().Style(s.Height(func() s.Length {
 			return s.Px(max(float32(40), bar.Get().Height))
 		}), s.Width(s.Fill), s.NoShrink(true))
-		ui.Show(func() bool { return a.sig.flowPage.Get() != "" }, func() {
+		ui.Show(func() bool { return a.sig.flowPage.Get() != "" || a.sig.sidebarHidden.Get() }, func() {
 			ui.Box().PassThrough(true).Style(
 				s.Position(s.Absolute), s.Right(0), s.Bottom(0), s.Width(1), s.Background(p.BorderSubtle),
 				s.Top(func() s.Length {
+					pg := a.sig.flowPage.Get()
+					if pg == "" {
+						return s.Px(max(float32(40), bar.Get().Height))
+					}
 					h := flowPanelHeaderHeight
-					if pg := a.sig.flowPage.Get(); pg != "agents" && pg != "inbox" {
+					if pg != "agents" && pg != "inbox" {
 						h = 60
 					}
 					return s.Px(max(h, bar.Get().Height))
@@ -168,14 +184,29 @@ func (a *App) renderFlowRail(p components.Palette) {
 					s.Width(34), s.Height(34),
 					s.Dynamic(func() s.Attr {
 						if activeRailPage() == itemPage {
-							return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text))
+							// Keep active fill steady on hover instead of dimming back to SurfaceHover.
+							return s.Of(s.Background(p.SurfaceActive), s.TextColor(p.Text), s.Hover(s.Background(p.SurfaceActive), s.TextColor(p.Text)))
 						}
 						return s.Of(s.Background(s.Transparent), s.TextColor(p.TextMuted), s.Hover(s.Background(p.SurfaceHover), s.TextColor(p.Text)))
 					}),
 				).OnClick(func() { a.goFlow(itemPage) })
 				if itemPage == "inbox" {
 					ui.Show(a.hasInboxItems, func() {
-						ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(5), s.Right(5), s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(p.Unread))
+						ui.Box().PassThrough(true).Style(
+							s.Position(s.Absolute), s.Top(5), s.Right(5), s.Width(7), s.Height(7),
+							s.Radius(components.RadiusPill),
+							s.Background(func() s.Color {
+								switch a.inboxDotTone() {
+								case "danger":
+									return p.Danger
+								case "warning":
+									return p.Warning
+								default:
+									return p.Unread
+								}
+							}),
+							components.StatusMorphTransition,
+						)
 					})
 				}
 			})
@@ -222,14 +253,17 @@ func (a *App) renderFlowPage(p components.Palette) {
 				a.goFlow(back)
 			})
 		}
-		ui.Text(a.t("flow."+w.page)).Style(s.FontSize(17), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+		ui.Text(a.t("flow."+w.page)).Style(s.FontSize(17), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
 		ui.Box().Style(s.Grow(1))
 		switch w.page {
 		case "center":
-			if th := a.activeThread(); th != nil && !th.IsDemo && th.hasGitRepo() && len(th.Messages) > 0 {
-				components.GhostButton(p, a.t("flow.fromChat"), icons.chatIcon, p.TextSecondary, false).Key("flow-source").OnClick(func() { a.editFlow(nil, th) })
-			}
-			a.renderFlowTemplates(p)
+			ui.Dynamic(func() {
+				a.sig.flowRev.Get()
+				if th := a.activeThread(); th != nil && !th.IsDemo && th.hasGitRepo() && len(th.Messages) > 0 {
+					components.GhostButton(p, a.t("flow.fromChat"), icons.chatIcon, p.TextSecondary, false).Key("flow-source").OnClick(func() { a.editFlow(nil, th) })
+				}
+				a.renderFlowTemplates(p)
+			})
 			components.PrimaryButton(p, a.t("flow.new"), icons.plus).Key("flow-new").OnClick(func() { a.editFlow(nil, nil) })
 		}
 	})
@@ -280,11 +314,11 @@ func (a *App) flowStatusKey() string {
 
 type flowOption struct{ id, label string }
 
-func flowPicker(p components.Palette, key, value string, options []flowOption, pick func(string)) {
-	flowPickerLabeled(p, key, value, "", options, pick)
+func (a *App) flowPicker(p components.Palette, key, value string, options []flowOption, pick func(string)) {
+	a.flowPickerLabeled(p, key, value, "", options, pick)
 }
 
-func flowPickerLabeled(p components.Palette, key, value, display string, options []flowOption, pick func(string)) {
+func (a *App) flowPickerLabeled(p components.Palette, key, value, display string, options []flowOption, pick func(string)) {
 	label := display
 	if label == "" {
 		label = value
@@ -295,27 +329,50 @@ func flowPickerLabeled(p components.Palette, key, value, display string, options
 			}
 		}
 	}
-	open := ui.NewSignal(false)
-	trigger := ui.ButtonBase().Key(key).Label(label).Disabled(len(options) == 0).Style(
+	// Persist open state across background flowRev updates so popovers never snap shut mid-click.
+	open := a.flowPickerOpen(key)
+	trigger := ui.ButtonBase().Key(key).Label(label).Tooltip(label).Disabled(len(options) == 0).Style(
 		s.Padding(6, 10, 6, 12), s.Gap(6), s.Align(s.Center), s.Radius(components.RadiusControl),
-		s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border),
+		s.Background(func() s.Color {
+			if open.Get() {
+				return p.SurfaceMuted
+			}
+			return p.Surface
+		}),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if open.Get() {
+				return p.BorderStrong
+			}
+			return p.Border
+		}),
 		s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceMuted), s.BorderColor(p.BorderStrong)),
-		s.Disabled(s.Opacity(0.55), s.Cursor(s.CursorDefault)),
+		s.Focused(s.BorderColor(p.BorderStrong)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		components.PressScale(0.98), components.HoverTransition,
 	).OnClick(func() { open.Set(!open.Peek()) })
 	trigger.Children(func() {
 		ui.Text(truncateRunes(label, 25)).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
-		ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.NoShrink(true))
+		ui.Icon(icons.chevronD).Style(
+			s.FontSize(12), s.TextColor(p.TextSecondary), s.NoShrink(true),
+			s.Rotate(func() float32 {
+				if open.Get() {
+					return 180
+				}
+				return 0
+			}),
+			ui.Animate(&ui.Transition{Animation: components.AnimSpring, Pose: true}),
+		)
 	})
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
-		panel.Key(key+"-options").Style(components.MenuSurface(p), s.Width(250), s.Padding(5)).Children(func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
+		panel.Key(key+"-options").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(250), s.Padding(5)).Children(func() {
+			ui.ScrollView().Key(key+"-scroll").Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
 				for _, opt := range options {
 					var check *ui.SVG
 					if value == opt.id {
 						check = icons.check
 					}
-					components.MenuItem(p, key+"-"+opt.id, check, truncateRunes(opt.label, 30), "", nil).OnClick(func() { open.Set(false); pick(opt.id) })
+					components.MenuItem(p, key+"-"+opt.id, check, truncateRunes(opt.label, 30), "", nil).Tooltip(opt.label).OnClick(func() { open.Set(false); pick(opt.id) })
 				}
 			})
 		})
@@ -356,14 +413,14 @@ func (a *App) renderBoard(p components.Palette) {
 					repos = append(repos, flowOption{repo.ID, repo.Name})
 				}
 			}
-			flowPicker(p, "flow-project", w.project, repos, func(v string) { w.project = v; bumpSig(a.sig.flowRev) })
+			a.flowPicker(p, "flow-project", w.project, repos, func(v string) { w.project = v; bumpSig(a.sig.flowRev) })
 			states := []flowOption{{"", a.t("flow.states")}, {"archived", a.t("flow.archived")}, {"cancelled", a.t("flow.cancelled")}}
 			for _, l := range flowLanes {
 				for _, st := range l.states {
 					states = append(states, flowOption{st, a.t("flow." + st)})
 				}
 			}
-			flowPicker(p, "flow-filter", w.filter, states, func(v string) { w.filter = v; bumpSig(a.sig.flowRev) })
+			a.flowPicker(p, "flow-filter", w.filter, states, func(v string) { w.filter = v; bumpSig(a.sig.flowRev) })
 			if w.filter != "" || w.project != "" || hasQuery {
 				components.IconButton(p, a.t("flow.clear"), icons.closeX, false).Key("flow-clear").Tooltip(a.t("flow.clear")).OnClick(func() {
 					w.filter = ""
@@ -381,23 +438,33 @@ func (a *App) renderBoard(p components.Palette) {
 			if w.workerCap > 0 {
 				label = fmt.Sprint(w.workerCap)
 			}
-			flowPickerLabeled(p, "flow-global", fmt.Sprint(w.workerCap), a.t("flow.globalParallel")+" · "+label, limits, func(id string) {
+			a.flowPickerLabeled(p, "flow-global", fmt.Sprint(w.workerCap), a.t("flow.globalParallel")+" · "+label, limits, func(id string) {
 				fmt.Sscan(id, &w.workerCap)
 				a.refillWorkers(nil)
 				a.flowChanged()
 			})
 			forcedList := w.filter == "cancelled" || w.filter == "archived"
 			effectiveList := w.list || forcedList
-			for i, name := range []string{"board", "list"} {
-				isList := i == 1
-				components.GhostButton(p, a.t("flow."+name), []*ui.SVG{icons.split, icons.listChecks}[i], p.TextSecondary, effectiveList == isList).Key("flow-" + name).OnClick(func() {
-					if !isList && forcedList {
-						w.filter = ""
-					}
-					w.list = isList
-					bumpSig(a.sig.flowRev)
-				})
+			viewSig := a.flowBoardViewSig()
+			wantView := 0
+			if effectiveList {
+				wantView = 1
 			}
+			if viewSig.Peek() != wantView {
+				viewSig.Set(wantView)
+			}
+			components.SegmentedOptions(p, viewSig, false, func(idx int) {
+				isList := idx == 1
+				if !isList && forcedList {
+					w.filter = ""
+				}
+				w.list = isList
+				viewSig.Set(idx)
+				bumpSig(a.sig.flowRev)
+			},
+				components.SegmentedOption{Key: "flow-board", Label: a.t("flow.board"), Icon: icons.split},
+				components.SegmentedOption{Key: "flow-list", Label: a.t("flow.list"), Icon: icons.listChecks},
+			)
 		})
 	})
 	ui.DynamicOn(a.flowStatusKey, func(_ string) {
@@ -415,35 +482,42 @@ func (a *App) renderBoard(p components.Palette) {
 				}
 			}
 			if w.list || w.filter == "cancelled" || w.filter == "archived" {
-				ui.ScrollView().Key("flow-results").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 20, 18, 20), s.Gap(9)).Children(func() {
-					for _, f := range visible {
-						a.renderFlowCard(p, f, true)
-					}
-					if len(visible) == 0 {
-						ui.Text(a.t("flow.empty")).Style(s.TextColor(p.TextMuted), s.FontSize(13))
-					}
+				ui.ScrollView().Key("flow-results").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 20, 18, 20), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(960), s.Gap(8)).Children(func() {
+						for _, f := range visible {
+							a.renderFlowCard(p, f, true)
+						}
+						if len(visible) == 0 {
+							ui.Text(a.t("flow.empty")).Style(s.TextColor(p.TextMuted), s.FontSize(13), s.Padding(24, 0))
+						}
+					})
 				})
 				return
 			}
-			cols := 6
-			if ui.Current().Size().Get().Width < 1440 {
-				cols = 3
-			}
-			ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(0, 12, 12, 12), s.Width(s.Fill)).Children(func() {
-				for row := range 6 / cols {
-					ui.Row().Key(fmt.Sprint("flow-row-", row)).Style(s.Width(s.Fill), s.Height(s.Percent(float32(cols)*100/6))).Children(func() {
-						for col := range cols {
-							n := row*cols + col
-							var lane []*config.Flow
-							for _, f := range visible {
-								if flowLane(a.flowStatus(f)) == n {
-									lane = append(lane, f)
-								}
-							}
-							a.renderLane(p, n, cols, lane)
-						}
-					})
+			// Bucket column count via DynamicOn so pixel-by-pixel window resizing does not
+			// remount all 6 lane scroll views and reset scroll offsets.
+			ui.DynamicOn(func() int {
+				if ui.Current().Size().Get().Width < 1440 {
+					return 3
 				}
+				return 6
+			}, func(cols int) {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(0, 12, 12, 12), s.Width(s.Fill)).Children(func() {
+					for row := range 6 / cols {
+						ui.Row().Key(fmt.Sprint("flow-row-", row)).Style(s.Width(s.Fill), s.Height(s.Percent(float32(cols)*100/6))).Children(func() {
+							for col := range cols {
+								n := row*cols + col
+								var lane []*config.Flow
+								for _, f := range visible {
+									if flowLane(a.flowStatus(f)) == n {
+										lane = append(lane, f)
+									}
+								}
+								a.renderLane(p, n, cols, lane)
+							}
+						})
+					}
+				})
 			})
 		})
 	})
@@ -498,15 +572,25 @@ func flowParticipants(f *config.Flow) []config.AgentRole {
 }
 
 func flowStateColor(p components.Palette, state string) s.Color {
-	if state == "failed" || state == "conflict" || state == "quota" {
+	switch state {
+	case "failed", "conflict", "quota", "ciFail":
 		return p.Danger
+	case "ciPass", "done", "merged":
+		return p.Success
+	case "draft", "pending", "queued", "queuedTask", "ready", "skipped", "cancelled", "archived":
+		return p.TextMuted
 	}
 	return laneColor(p, flowLane(state))
 }
 
 func flowStateBg(p components.Palette, state string) s.Color {
-	if state == "failed" || state == "conflict" || state == "quota" {
+	switch state {
+	case "failed", "conflict", "quota", "ciFail":
 		return p.DangerBg
+	case "ciPass", "done", "merged":
+		return p.SuccessBg
+	case "draft", "pending", "queued", "queuedTask", "ready", "skipped", "cancelled", "archived":
+		return p.SurfaceMuted
 	}
 	switch flowLane(state) {
 	case 0:
@@ -523,10 +607,16 @@ func flowStateBg(p components.Palette, state string) s.Color {
 func (a *App) renderFlowCard(p components.Palette, f *config.Flow, list bool) {
 	state := a.flowStatus(f)
 	color := flowStateColor(p, state)
-	ui.ButtonBase().Key("flow-card-"+f.ID).Label(f.Goal).Tooltip(f.Goal).Style(s.Width(s.Fill), s.Padding(12), s.Radius(12), s.Background(p.Surface), s.BorderColor(p.BorderSubtle), s.BorderWidth(1), s.Cursor(s.CursorPointer), s.Hover(s.BorderColor(p.BorderStrong)), components.HoverTransition).OnClick(func() { a.showFlow(f) }).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
+	ui.ButtonBase().Key("flow-card-"+f.ID).Label(f.Goal).Tooltip(f.Goal).Style(
+		s.Width(s.Fill), s.Padding(12), s.Radius(12),
+		s.Background(p.Surface), s.BorderColor(p.BorderSubtle), s.BorderWidth(1),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.BorderColor(p.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: p.ShadowSoft})),
+		components.PressScale(0.99), components.HoverTransition,
+	).OnClick(func() { a.showFlow(f) }).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Icon(icons.folder).Style(s.TextColor(p.TextMuted), s.FontSize(12))
+				ui.Icon(icons.folder).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.NoShrink(true))
 				ui.Text(a.flowProjectName(f)).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.TextMuted))
 				if len(f.Tasks) > 0 {
 					done := 0
@@ -535,19 +625,19 @@ func (a *App) renderFlowCard(p components.Palette, f *config.Flow, list bool) {
 							done++
 						}
 					}
-					ui.Text(fmt.Sprintf("%d/%d", done, len(f.Tasks))).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(p.TextSecondary))
+					ui.Text(fmt.Sprintf("%d/%d", done, len(f.Tasks))).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(p.TextSecondary), s.NoShrink(true))
 				}
-				ui.Text("#"+strings.TrimPrefix(f.ID, "flow-")).Style(s.FontSize(11), s.Font(p.EffectiveMonoFont()), s.FontFeatures(components.TabularNums), s.TextColor(p.TextMuted))
+				ui.Text("#"+strings.TrimPrefix(f.ID, "flow-")).Style(s.FontSize(11), s.Font(p.EffectiveMonoFont()), s.FontFeatures(components.TabularNums), s.TextColor(p.TextMuted), s.NoShrink(true))
 			})
-			ui.Text(f.Goal).Style(s.Width(s.Fill), s.FontSize(14), s.TextColor(p.Text), s.SingleLine(true), s.FontWeight(components.WeightMedium))
+			ui.Text(f.Goal).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(14), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.SingleLine(true), s.FontWeight(components.WeightMedium))
 			branch := a.flowCheckout(f, 0).Branch
 			if branch == "" {
 				branch = f.Base
 			}
-			if !list {
-				ui.Text(branch).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.SingleLine(true), s.TextColor(p.TextMuted), s.Width(s.Fill))
+			if branch != "" {
+				ui.Text(branch).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(p.TextMuted), s.Width(s.Fill))
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				components.Badge(flowStateBg(p, state), color, a.t("flow."+state))
 				ui.Box().Style(s.Grow(1))
 				seen := map[string]bool{}
@@ -560,7 +650,7 @@ func (a *App) renderFlowCard(p components.Palette, f *config.Flow, list bool) {
 						seen[role.Provider] = true
 					}
 				}
-				ui.Icon(icons.chevronR).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				ui.Icon(icons.chevronR).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.NoShrink(true))
 			})
 		})
 	})

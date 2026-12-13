@@ -47,19 +47,42 @@ func (a *App) flowStepThreads() map[string]bool {
 }
 
 func (a *App) hasInboxItems() bool {
+	return a.inboxDotTone() != ""
+}
+
+// inboxDotTone distinguishes blocking failures/approvals from passive unread
+// chats so the left-rail indicator communicates urgency at a glance.
+func (a *App) inboxDotTone() string {
 	a.sig.sidebarRev.Get()
 	covered := a.flowStepThreads()
+	tone := ""
+	elevate := func(next string) {
+		if next == "danger" || (next == "warning" && tone != "danger") || (next == "unread" && tone == "") {
+			tone = next
+		}
+	}
 	for _, th := range a.Threads {
 		if state := th.inboxState(); state != "" && (!covered[th.ID] || state == "async") {
-			return true
+			if state == "unread" {
+				elevate("unread")
+			} else {
+				elevate("warning")
+			}
 		}
 	}
 	for _, f := range a.flow.runs {
-		if flowNeedsAction(a.flowStatus(f)) {
-			return true
+		state := a.flowStatus(f)
+		if !flowNeedsAction(state) {
+			continue
+		}
+		switch state {
+		case "failed", "conflict", "quota", "ciFail":
+			elevate("danger")
+		default:
+			elevate("warning")
 		}
 	}
-	return false
+	return tone
 }
 
 type inboxItem struct {
@@ -148,9 +171,15 @@ func (a *App) renderInbox(p components.Palette) {
 	if a.flow.inboxCategory == nil {
 		a.flow.inboxCategory = ui.NewSignal(inboxAll)
 	}
+	if a.flow.inboxCollapsed == nil {
+		a.flow.inboxCollapsed = ui.NewSignal(false)
+	}
+	if a.flow.inboxQuery == nil {
+		a.flow.inboxQuery = ui.NewSignal("")
+	}
 	selected := a.flow.inboxCategory
-	collapsed := ui.NewSignal(false)
-	query := ui.NewSignal("")
+	collapsed := a.flow.inboxCollapsed
+	query := a.flow.inboxQuery
 	items := ui.NewMemoFunc(a.inboxItems, nil)
 	hasItems := func() bool { return len(items.Get()) > 0 }
 	counts := ui.NewMemo(func() inboxCounts { return countInboxItems(items.Get()) })
@@ -166,9 +195,13 @@ func (a *App) renderInbox(p components.Palette) {
 	sidebarHeader, contentHeader := flowPanelHeaders(p, collapsed)
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return !collapsed.Get() }, func() {
-			ui.Column().Key("inbox-sidebar").Style(s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage), s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Column().Key("inbox-sidebar").Style(
+				s.Width(226), s.NoShrink(true), s.Height(s.Fill), s.Background(p.Stage),
+				s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle),
+				components.SidePanelLeftTransition,
+			).Children(func() {
 				ui.Row().DragWindow().Style(sidebarHeader).Children(func() {
-					ui.Text(a.t("flow.inbox")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					ui.Text(a.t("flow.inbox")).Style(s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					toggle()
 				})
 				a.renderInboxCategories(p, counts, query)
@@ -177,8 +210,17 @@ func (a *App) renderInbox(p components.Palette) {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			ui.Row().DragWindow().Style(contentHeader).Children(func() {
 				ui.Show(collapsed.Get, toggle)
-				ui.Icon(icons.inbox).Style(s.FontSize(16), s.TextColor(p.TextSecondary))
-				ui.Text(a.t("flow.inbox")).Style(s.FontSize(14), s.TextColor(p.Text), s.Grow(1), s.SingleLine(true))
+				ui.Dynamic(func() {
+					// Avoid repeating "Inbox" beside the expanded sidebar header; show the active category instead.
+					if collapsed.Get() {
+						ui.Icon(icons.inbox).Style(s.FontSize(16), s.TextColor(p.TextSecondary), s.NoShrink(true))
+						ui.Text(a.t("flow.inbox")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					} else {
+						cat := inboxCategories[selected.Get()]
+						ui.Icon(cat.icon).Style(s.FontSize(15), s.TextColor(p.TextSecondary), s.NoShrink(true))
+						ui.Text(a.t(cat.label)).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					}
+				})
 				components.GhostButton(p, a.t("inbox.workspace"), icons.arrowLeft, p.TextSecondary, false).Key("inbox-workspace").OnClick(func() { a.goFlow("") })
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Padding(34, 28, 20, 28)).Children(func() {

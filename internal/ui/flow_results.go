@@ -249,7 +249,14 @@ func renderFlowFiles(p components.Palette, scope string, selected *ui.Signal[str
 					}
 				})
 				if file.PanelDiff != nil {
-					ui.Show(expanded, func() { renderFlowFileDiff(p, file) })
+					ui.Show(expanded, func() {
+						ui.Box().Key(scope+"-diff-"+file.Path).Style(
+							s.Width(s.Fill), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.BorderSubtle),
+							s.Overflow(s.Clip), components.DisclosureTransition,
+						).Children(func() {
+							renderFlowFileDiff(p, file)
+						})
+					})
 				}
 			})
 		}
@@ -290,7 +297,7 @@ func (a *App) renderFlowHistory(p components.Palette, f *config.Flow, scope stri
 		flowLabel(p, a.t("flow."+a.flowStatus(f)))
 		return
 	}
-	ui.ScrollView().Key(scope+"-history-scroll").Style(s.Width(s.Fill), s.MaxHeight(260), s.Gap(6)).Children(func() {
+	ui.ScrollView().Key(scope+"-history-scroll").Style(s.Width(s.Fill), s.MaxHeight(260), s.Gap(6), components.DisclosureTransition).Children(func() {
 		for i := len(f.History) - 1; i >= 0; i-- {
 			event := f.History[i]
 			ui.Row().Key(fmt.Sprintf("%s-event-%d", scope, i)).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -298,8 +305,10 @@ func (a *App) renderFlowHistory(p components.Palette, f *config.Flow, scope stri
 				if event.Provider != "" {
 					renderProviderIcon(Provider(event.Provider), 15, p)
 				}
-				flowLabel(p, a.t("flow."+event.State))
-				agentCaption(p, event.Step)
+				ui.Text(a.t("flow."+event.State)).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.NoShrink(true))
+				if event.Step != "" {
+					ui.Text(event.Step).Tooltip(event.Step).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextMuted))
+				}
 			})
 		}
 	})

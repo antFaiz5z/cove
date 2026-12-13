@@ -193,7 +193,11 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 		if !custom && team.mode.Peek() == "single" {
 			return false
 		}
-		d = teamDraft{roles: a.chatRoles(tab, th), goal: strings.TrimSpace(input.Peek()), custom: custom}
+		goal := strings.TrimSpace(input.Peek())
+		if !custom && goal == "" {
+			return true
+		}
+		d = teamDraft{roles: a.chatRoles(tab, th), goal: goal, custom: custom}
 		if th != nil {
 			d.workers = slices.Clone(th.Team.Workers)
 			if th.Team.Tester != nil {
@@ -253,28 +257,32 @@ func (a *App) renderChatTeam(p components.Palette, pane *ChatPane, tab *ChatTab,
 		return true
 	}
 	key := "team-" + pane.ID + "-" + tab.ID
+	modeOptions := []string{"single", "multi", "custom"}
+	modeIndex := ui.NewSignal(0)
 	ui.Dynamic(func() {
 		mode := team.mode.Get()
+		idx := max(0, slices.Index(modeOptions, mode))
+		if modeIndex.Peek() != idx {
+			modeIndex.Set(idx)
+		}
 		ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			if th == nil {
-				ui.Row().Style(s.Padding(3), s.Radius(11), s.Background(p.SurfaceMuted), s.Gap(2), s.Wrap(true)).Children(func() {
-					for _, option := range []string{"single", "multi", "custom"} {
-						button := components.GhostButton(p, a.t("team."+option), nil, p.TextSecondary, mode == option).Key(key+"-"+option).Style(s.Height(28), s.Radius(8))
-						if mode == option {
-							button.Style(s.Background(p.Surface), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: p.ShadowSoft}))
-						}
-						button.OnClick(func() {
-							if option == "custom" {
-								prepare(true)
-								return
-							}
-							team.mode.Set(option)
-						})
+				components.SegmentedOptions(p, modeIndex, false, func(i int) {
+					option := modeOptions[i]
+					if option == "custom" {
+						prepare(true)
+						return
 					}
-				})
+					modeIndex.Set(i)
+					team.mode.Set(option)
+				},
+					components.SegmentedOption{Key: key + "-single", Label: a.t("team.single")},
+					components.SegmentedOption{Key: key + "-multi", Label: a.t("team.multi")},
+					components.SegmentedOption{Key: key + "-custom", Label: a.t("team.custom")},
+				)
 				agentHintText(p, a.t("team.lockHint"))
 			} else {
-				ui.Icon(graphIcon).Style(s.FontSize(14), s.TextColor(p.TextSecondary))
+				ui.Icon(graphIcon).Style(s.FontSize(14), s.TextColor(p.TextSecondary), s.NoShrink(true))
 				flowLabel(p, a.t("team."+mode))
 				agentHintText(p, a.t("team.hint"))
 			}
@@ -354,7 +362,7 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 						if value == "" {
 							value = a.t("team.repo")
 						}
-						flowPicker(p, key+"-project", value, projects, func(id string) {
+						a.flowPicker(p, key+"-project", value, projects, func(id string) {
 							d.repo = id
 							if repo := a.repoByID(id); repo != nil {
 								d.base = a.preferredBaseBranch(*repo)
@@ -369,7 +377,7 @@ func (a *App) renderTeamReview(p components.Palette, key string, d *teamDraft, c
 							for _, b := range a.repoBranches(*repo) {
 								branches = append(branches, flowOption{b, b})
 							}
-							flowPicker(p, key+"-base", d.base, branches, func(b string) { d.base = b; a.prepareContinuation(d); refresh() })
+							a.flowPicker(p, key+"-base", d.base, branches, func(b string) { d.base = b; a.prepareContinuation(d); refresh() })
 						}
 					})
 					if d.previous != "" {
@@ -508,12 +516,31 @@ func (a *App) renderTeamSubmit(p components.Palette, tab *ChatTab, th *Thread, i
 		workers = nil
 	}
 	roles := teamMembers(a.chatRoles(tab, th), workers, tester)
+	roleSlotLabel := func(i int, role config.AgentRole) string {
+		if role.Name != "" {
+			return role.Name
+		}
+		if i == 0 {
+			return a.t("flow.lead")
+		}
+		if i == len(roles)-1 && len(roles) >= 2 {
+			return a.t("flow.review")
+		}
+		if len(workers) == 0 && i == 1 {
+			return a.t("flow.front")
+		}
+		if len(workers) == 0 && i == 2 {
+			return a.t("flow.back")
+		}
+		return ""
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		for i, role := range roles[:min(6, len(roles))] {
 			if role.Provider == "" {
 				continue
 			}
-			ui.Box().Key(tab.ID + "-member-" + fmt.Sprint(i)).Tooltip(joinNotificationParts(role.Name, providerDisplayName(Provider(role.Provider)))).Children(func() {
+			tip := joinNotificationParts(roleSlotLabel(i, role), providerDisplayName(Provider(role.Provider)))
+			ui.Box().Key(tab.ID + "-member-" + fmt.Sprint(i)).Tooltip(tip).Children(func() {
 				renderProviderIcon(Provider(role.Provider), 15, p)
 			})
 		}

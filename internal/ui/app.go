@@ -1122,20 +1122,16 @@ func (a *App) SavePreferences() {
 // OpenSettings toggles or opens the Arc-styled Settings page.
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
-	a.LangPicker.Open = false
-	a.closeRepoMenu()
-	a.closeFontPicker()
-	a.closeModelPicker()
+	a.closeTransientMenus()
+	a.CommandPalette.Open = false
 	a.ShowSettings = true
 	a.Sync()
 }
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
-	a.LangPicker.Open = false
-	a.closeRepoMenu()
-	a.closeFontPicker()
-	a.closeModelPicker()
+	a.closeTransientMenus()
+	a.CommandPalette.Open = false
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
 	a.Sync()
@@ -1757,6 +1753,33 @@ func (a *App) View() {
 			}
 			return
 		}
+		if a.CommandPalette.Open {
+			return
+		}
+		if a.closeFlowPickers() {
+			return
+		}
+		if a.flow.page != "" {
+			switch a.flow.page {
+			case "role":
+				a.closeRoleEditor()
+			case "editPlan":
+				a.goFlow("detail")
+			case "new":
+				a.goFlow("center")
+			case "detail":
+				a.goFlow(a.flow.detailBack)
+			case "center":
+				if a.flow.search != nil && strings.TrimSpace(a.flow.search.Peek()) != "" {
+					a.flow.search.Set("")
+				}
+			case "inbox":
+				if a.flow.inboxQuery != nil && strings.TrimSpace(a.flow.inboxQuery.Peek()) != "" {
+					a.flow.inboxQuery.Set("")
+				}
+			}
+			return
+		}
 		if a.LightboxImagePath != "" {
 			a.closeImageLightbox()
 			a.markOverlays()
@@ -1776,15 +1799,36 @@ func (a *App) View() {
 		} else if a.LangPicker.Open {
 			a.LangPicker.Open = false
 			a.markOverlays()
-		} else if tab := a.activeTab(); tab != nil && tab.edit != nil && !a.CommandPalette.Open {
+		} else if a.handoff != nil && a.handoff.kind != handoffContinue {
+			a.handoff = nil
+			a.markDiff()
+			a.markOverlays()
+		} else if tab := a.activeTab(); tab != nil && tab.edit != nil {
 			a.finishMessageEdit(tab)
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyB, a.ToggleSidebar)
-	ui.Shortcut(ui.Cmd, ui.KeyD, a.ToggleDiffPanel)
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
+			return
+		}
+		a.ToggleSidebar()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
+		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" {
+			return
+		}
+		a.ToggleDiffPanel()
+	})
 	openNewTab := func() {
 		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
+		if a.flow.page == "center" {
+			a.editFlow(nil, nil)
+			return
+		}
+		if a.flow.page != "" {
 			return
 		}
 		a.openBlankTab(a.focusedPane())
@@ -1818,7 +1862,23 @@ func (a *App) View() {
 		a.markPanes()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-		if a.ShowOnboarding || a.ShowSettings || a.flow.page != "" || !a.canNavBack() {
+		if a.ShowOnboarding || a.ShowSettings {
+			return
+		}
+		if a.flow.page != "" {
+			switch a.flow.page {
+			case "role":
+				a.closeRoleEditor()
+			case "editPlan":
+				a.goFlow("detail")
+			case "new":
+				a.goFlow("center")
+			case "detail":
+				a.goFlow(a.flow.detailBack)
+			}
+			return
+		}
+		if !a.canNavBack() {
 			return
 		}
 		a.navBack()

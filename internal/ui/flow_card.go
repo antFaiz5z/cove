@@ -76,21 +76,17 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 	if scope == "" {
 		scope = f.ID
 	}
-	components.Card(p).Key(scope + "-task-card").Style(s.BorderColor(p.BorderStrong)).Children(func() {
+	components.Card(p).Key(scope + "-task-card").Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(10, 14), s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Icon(graphIcon).Style(s.FontSize(17), s.TextColor(p.Text))
+			ui.Icon(graphIcon).Style(s.FontSize(17), s.TextColor(p.Text), s.NoShrink(true))
 			flowLabel(p, a.t("flow.cardTitle"))
-			ui.Text(nodeProgress(f)).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.FontFeatures(components.TabularNums))
+			ui.Text(nodeProgress(f)).Style(s.TextColor(p.TextMuted), s.FontSize(12), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 			ui.Box().Style(s.Grow(1))
-			ui.Dynamic(func() {
-				which := c.view.Get()
-				ui.Row().Style(s.Background(p.Stage), s.Padding(3), s.Radius(10), s.Gap(2)).Children(func() {
-					for i, key := range []string{"graph", "tasksView", "results"} {
-						label := a.t("flow." + key)
-						components.IconButton(p, label, []*ui.SVG{graphIcon, icons.listChecks, icons.fileCode}[i], which == i).Key(scope + "-mode-" + key).Tooltip(label).OnClick(func() { c.view.Set(i) })
-					}
-				})
-			})
+			components.SegmentedOptions(p, c.view, false, nil,
+				components.SegmentedOption{Key: scope + "-mode-graph", Label: a.t("flow.graph"), Icon: graphIcon, IconOnly: true},
+				components.SegmentedOption{Key: scope + "-mode-tasksView", Label: a.t("flow.tasksView"), Icon: icons.listChecks, IconOnly: true},
+				components.SegmentedOption{Key: scope + "-mode-results", Label: a.t("flow.results"), Icon: icons.fileCode, IconOnly: true},
+			)
 			if !f.Archived && (flowRunning(f) || f.State == "build" || f.State == "checking" || f.State == "revise") {
 				label := a.t("flow.pause")
 				components.IconButton(p, label, pauseIcon, false).Key(scope + "-pause-flow").Tooltip(label).OnClick(func() {
@@ -110,7 +106,7 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 					a.sig.sidebarRev.Get()
 					label := a.t("flow.cancelRun")
 					if a.isConfirmArmed(key) {
-						a.flowConfirm(p, key, label, func() { a.pauseFlow(f, "cancelled") })
+						a.flowConfirmDanger(p, key, label, func() { a.pauseFlow(f, "cancelled") })
 						return
 					}
 					components.IconButton(p, label, icons.closeX, false).Key(key).Tooltip(label).OnClick(func() { a.armConfirm(key) })
@@ -133,23 +129,31 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 			ui.Dynamic(func() { a.renderFlowGate(p, f, c, state) })
 		})
 	})
-	ui.Dynamic(func() {
-		open := c.activity.Get()
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-			icon := icons.chevronR
-			if open {
-				icon = icons.chevronD
-			}
-			label := fmt.Sprintf("%s · %d", a.t("flow.activity"), len(f.History))
-			components.GhostButton(p, label, icon, p.TextSecondary, open).Key(scope + "-activity").Tooltip(a.t("flow.history")).OnClick(func() { c.activity.Set(!open) })
-			ui.Box().Style(s.Grow(1))
-			if c.inline {
-				components.GhostButton(p, a.t("flow.detail"), icons.external, p.TextSecondary, false).Key(scope + "-open-run").OnClick(func() { a.showFlow(f) })
-			}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+		label := fmt.Sprintf("%s · %d", a.t("flow.activity"), len(f.History))
+		btn := ui.ButtonBase().Key(scope+"-activity").Label(label).Tooltip(a.t("flow.history")).Style(
+			s.Padding(5, 9), s.Radius(components.RadiusControl), s.Gap(5), s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Background(func() s.Color {
+				if c.activity.Get() {
+					return p.SurfaceActive
+				}
+				return s.Transparent
+			}),
+			s.Hover(s.Background(p.SurfaceHover)),
+			components.PressScale(0.97), components.HoverTransition,
+		).OnClick(func() { c.activity.Set(!c.activity.Peek()) })
+		btn.Children(func() {
+			components.AnimatedChevron(icons.chevronR, c.activity, 12, p.TextSecondary)
+			ui.Text(label).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.TextSecondary), s.SingleLine(true))
 		})
-		if open {
-			a.renderFlowHistory(p, f, scope)
+		ui.Box().Style(s.Grow(1))
+		if c.inline {
+			components.GhostButton(p, a.t("flow.detail"), icons.external, p.TextSecondary, false).Key(scope + "-open-run").OnClick(func() { a.showFlow(f) })
 		}
+	})
+	ui.Show(c.activity.Get, func() {
+		a.renderFlowHistory(p, f, scope)
 	})
 }
 
@@ -172,7 +176,9 @@ func (a *App) renderFlowDecision(p components.Palette, f *config.Flow, c *flowCo
 			}
 			a.renderApprovalCard(p, pane, th, msg, ap)
 		} else {
-			components.PrimaryButton(p, a.t("flow.input")+" · "+stepTitle(a, f, i), icons.arrowRight).Key(c.scope + "-decision-input-" + stepSlug(f, i)).OnClick(func() { a.openFlowThread(th.ID) })
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+				components.PrimaryButton(p, a.t("flow.input")+" · "+stepTitle(a, f, i), icons.arrowRight).Key(c.scope + "-decision-input-" + stepSlug(f, i)).OnClick(func() { a.openFlowThread(th.ID) })
+			})
 		}
 		return
 	}

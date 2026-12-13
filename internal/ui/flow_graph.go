@@ -65,6 +65,20 @@ func nodeState(f *config.Flow, i int) string {
 	return state
 }
 
+// liveNodeState enriches nodeState with live thread approval/input gates so a
+// blocked worker highlights immediately in the DAG and member inspector.
+func (a *App) liveNodeState(f *config.Flow, i int) string {
+	step := stepAt(f, i)
+	if step.Running {
+		if th := a.threadByID(step.ThreadID); th != nil {
+			if action := th.actionState(); action != "" {
+				return action
+			}
+		}
+	}
+	return nodeState(f, i)
+}
+
 func nodeProgress(f *config.Flow) string {
 	total, done := 0, 0
 	for _, i := range append(append([]int{flowPlan}, workerIndexes(f)...), flowReview) {
@@ -120,16 +134,21 @@ func flowWires(f *config.Flow, points []flowPoint) []flowWire {
 
 const nodeHeight float32 = 98
 
-func (edge flowWire) path(r ui.Rect, w, gap float32) *ui.Path {
+func (edge flowWire) pathOffset(r ui.Rect, w, gap, laneOffset float32) *ui.Path {
 	x, y := r.X+edge.from.x+w, r.Y+edge.from.y+nodeHeight/2
 	x2, y2 := r.X+edge.to.x, r.Y+edge.to.y+nodeHeight/2
 	line := new(ui.Path).MoveTo(x, y)
 	if x2-x > gap+2 {
-		// Route long edges in the margin, clear of intermediate cards.
-		return line.CubeTo(x+gap/2, y, x+gap/2, r.Y+9, x+gap, r.Y+9).
-			LineTo(x2-gap, r.Y+9).CubeTo(x2-gap/2, r.Y+9, x2-gap/2, y2, x2, y2)
+		// Route long edges in staggered margin lanes, clear of intermediate cards.
+		my := r.Y + 8 + laneOffset
+		return line.CubeTo(x+gap/2, y, x+gap/2, my, x+gap, my).
+			LineTo(x2-gap, my).CubeTo(x2-gap/2, my, x2-gap/2, y2, x2, y2)
 	}
 	return line.CubeTo(x+gap*.64, y, x2-gap*.64, y2, x2, y2)
+}
+
+func (edge flowWire) path(r ui.Rect, w, gap float32) *ui.Path {
+	return edge.pathOffset(r, w, gap, 1)
 }
 
 func (a *App) flowPulses(f *config.Flow, points []flowPoint, edges []flowWire) (active []flowWire, reverse bool) {
@@ -207,15 +226,15 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 		frameH = maxH
 		overflow = s.ScrollBoth
 	}
-	frame := ui.Row().Style(s.Width(s.Fill), s.Height(frameH), s.Overflow(overflow), s.Background(p.Background))
+	frame := ui.Row().Key(panel.scope+"-graph-scroll").Style(s.Width(s.Fill), s.Height(frameH), s.Overflow(overflow), s.Background(p.Background))
 	size := frame.Size()
 	frame.Children(func() {
 		ui.Dynamic(func() {
-			minimum := float32(146)
+			minimum := float32(160)
 			if len(levels) == 3 {
-				minimum = 119
+				minimum = 148
 			}
-			width := max(size.Get().Width, float32(len(levels))*minimum+float32(len(levels)-1)*25+24)
+			width := max(size.Get().Width, float32(len(levels))*minimum+float32(len(levels)-1)*28+32)
 			gap := min(float32(58), width*.065)
 			w := (width - 32 - gap*float32(len(levels)-1)) / float32(len(levels))
 			var points []flowPoint
@@ -230,20 +249,20 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 			box.Draw(func(pen *ui.Painter, r ui.Rect) {
 				for y := r.Y + 8; y < r.Y+r.H; y += 16 {
 					for x := r.X + 8; x < r.X+r.W; x += 16 {
-						pen.Fill(ui.Rect{X: x, Y: y, W: 1.6, H: 1.6}, p.BorderStrong.Alpha(.6), .8)
+						pen.Fill(ui.Rect{X: x, Y: y, W: 1.6, H: 1.6}, p.BorderStrong.Alpha(.55), .8)
 					}
 				}
+				skipIdx := 0
 				for _, edge := range edges {
-					pen.StrokePath(edge.path(r, w, gap), 1.5, p.TextMuted.Alpha(.6))
+					offset := float32(0)
+					if edge.to.x-(edge.from.x+w) > gap+2 {
+						offset = float32(skipIdx%3) * 5
+						skipIdx++
+					}
+					pen.StrokePath(edge.pathOffset(r, w, gap, offset), 1.5, p.TextMuted.Alpha(.55))
 				}
 			}).Children(func() {
-				for n, level := range levels {
-					ui.Column().Key(fmt.Sprintf("%s-level-%d", panel.scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(26)).Children(func() {
-						for _, index := range level {
-							a.renderGraphNode(p, f, panel, index, w)
-						}
-					})
-				}
+				// Paint moving pulse wires behind node cards so strokes never clip over card borders.
 				active, reverse := a.flowPulses(f, points, edges)
 				if len(active) != 0 {
 					ink := p.Link
@@ -261,6 +280,13 @@ func (a *App) renderFlowGraph(p components.Palette, f *config.Flow, panel *flowC
 						}
 						for _, edge := range active {
 							edge.drawPulse(pen, r, w, gap, ink, phase, reverse)
+						}
+					})
+				}
+				for n, level := range levels {
+					ui.Column().Key(fmt.Sprintf("%s-level-%d", panel.scope, n)).Style(s.Width(w), s.Height(s.Fill), s.Justify(s.Center), s.Gap(26)).Children(func() {
+						for _, index := range level {
+							a.renderGraphNode(p, f, panel, index, w)
 						}
 					})
 				}
@@ -284,17 +310,25 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 	if i == flowReview {
 		title = a.t("flow.reviewNode")
 	}
-	state := nodeState(f, i)
+	state := a.liveNodeState(f, i)
 	color, icon := p.TextMuted, flowDot
+	spinning := false
 	switch state {
 	case "done":
 		color, icon = p.Success, icons.checkCircle
-	case "revise", "paused", "quota", "checkpoint":
-		color, icon = p.Warning, icons.refresh
-	case "failed", "conflict":
+	case "checkpoint":
+		color, icon = p.Warning, icons.checkCircle
+	case "paused":
+		color, icon = p.Warning, pauseIcon
+	case "authorize":
+		color, icon = p.Warning, icons.hand
+	case "revise", "input":
+		color, icon = p.Warning, icons.alertCircle
+	case "failed", "conflict", "quota":
 		color, icon = p.Danger, icons.alertCircle
 	case "build", "test", "review", "fix", "plan", "split", "checking":
 		color, icon = p.Link, icons.refresh
+		spinning = stepAt(f, session).Running || (i == flowPlan && (state == "plan" || state == "split") && a.flowStatus(f) == state)
 	}
 	name := providerDisplayName(Provider(role.Provider))
 	if role.Name != "" {
@@ -305,25 +339,26 @@ func (a *App) renderGraphNode(p components.Palette, f *config.Flow, panel *flowC
 		full = stepTitle(a, f, i)
 	}
 	ui.ButtonBase().Key(panel.scope+"-node-"+stepSlug(f, i)).Label(title).Tooltip(full).Style(
-		s.Width(width), s.Height(nodeHeight), s.Padding(11, 12), s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.SpaceBetween),
+		s.Width(width), s.Height(nodeHeight), s.Padding(12), s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.SpaceBetween),
 		s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(func() s.Color {
 			if !panel.inline && panel.open.Get() && (panel.member.Get() == session || panel.member.Get() == i) {
 				return p.Text
 			}
-			return p.BorderStrong
-		}), s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceMuted)), components.HoverTransition,
+			return p.Border
+		}), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(p.SurfaceMuted), s.BorderColor(p.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: p.ShadowSoft})),
+		components.PressScale(0.985), components.HoverTransition,
 	).OnClick(func() { panel.inspect(session) }).Children(func() {
-		ui.Text(title).Style(s.Width(s.Fill), s.FontSize(13), s.SingleLine(true), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+		ui.Text(title).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(13), s.SingleLine(true), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			renderProviderIcon(Provider(role.Provider), 16, p)
 			ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-			// Planning has no incoming edge to show that the coordinator is active.
-			if i == flowPlan && (state == "plan" || state == "split") && a.flowStatus(f) == state && !ui.Current().Preferences().ReduceMotion {
-				ui.Spinner().Label(a.t("flow."+state)).Style(s.Width(13), s.Height(13), s.TextColor(color))
+			if spinning && !ui.Current().Preferences().ReduceMotion {
+				ui.Spinner().Label(a.t("flow."+state)).Style(s.Width(13), s.Height(13), s.TextColor(color), s.NoShrink(true))
 			} else {
-				ui.Icon(icon).Style(s.FontSize(13), s.TextColor(color))
+				ui.Icon(icon).Style(s.FontSize(13), s.TextColor(color), s.NoShrink(true))
 			}
 			ui.Text(a.t("flow."+state)).Style(s.FontSize(12), s.TextColor(color), s.SingleLine(true), s.MinWidth(0))
 			if i >= firstTask && len(f.Tasks[i-firstTask].DependsOn) > 0 {

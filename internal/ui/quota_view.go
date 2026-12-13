@@ -14,9 +14,9 @@ import (
 )
 
 func (a *App) renderQuotaPopover(pal components.Palette) {
-	open := ui.NewSignal(false)
+	open := a.flowPickerOpen("agent-usage")
 	trigger := components.IconButton(pal, a.t("quota.shortcut"), icons.gauge, false).
-		Key("agent-usage").Style(s.Background(func() s.Color {
+		Key("agent-usage").Tooltip(a.t("quota.shortcut")).Style(s.Background(func() s.Color {
 		if open.Get() {
 			return pal.SurfaceActive
 		}
@@ -38,8 +38,15 @@ func (a *App) renderQuotaPopover(pal components.Palette) {
 				// Quota polling and tracking changes invalidate the settings and this view.
 				a.sig.settingsRev.Get()
 				if len(a.quota.tracked) == 0 {
-					components.Inset(pal).Style(s.Padding(12)).Children(func() {
+					components.Inset(pal).Style(s.Padding(12), s.Gap(8)).Children(func() {
 						ui.Text(a.t("quota.empty")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+							components.SecondaryButton(pal, a.t("settings.nav.agents"), icons.settings).Key("quota-open-settings").OnClick(func() {
+								open.Set(false)
+								a.SettingsSection = settingsSecAgents
+								a.OpenSettings()
+							})
+						})
 					})
 					return
 				}
@@ -200,9 +207,10 @@ func (a *App) renderQuotaWindow(pal components.Palette, key string, window agent
 			ui.Text(usage).
 				Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fill), s.FontFeatures(components.TabularNums), s.NoShrink(true))
 		})
-		ui.Box().Style(s.Width(s.Fill), s.Height(3), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(3), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.Overflow(s.Clip)).Children(func() {
 			if used > 0 {
-				ui.Box().Style(s.Height(3), s.Width(s.Percent(float32(used))), s.Radius(components.RadiusPill), s.Background(fill))
+				pct := float32(min(100.0, max(0.0, used)))
+				ui.Box().Style(s.Height(3), s.Width(s.Percent(pct)), s.Radius(components.RadiusPill), s.Background(fill), ui.Animate(&ui.Transition{Animation: components.AnimSpring, Size: true, Colors: true}))
 			}
 		})
 	})

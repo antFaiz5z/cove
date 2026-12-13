@@ -32,15 +32,33 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 			}
 		})
 	}
-	ui.Column().Key(key+"banner").Style(style.Width(style.Fill), style.Gap(4), style.Padding(0, 6, 0, 10)).Children(func() {
+	ui.Column().Key(key+"banner").Style(
+		style.Width(style.Fill), style.Gap(4), style.Padding(6, 10),
+		style.Radius(components.RadiusControl), style.Background(pal.SurfaceMuted),
+		style.BorderWidth(1), style.BorderColor(pal.BorderSubtle),
+		components.StatusMorphTransition,
+	).Children(func() {
 		ui.Row().Key(key+"status").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 			icon, color := icons.goal, pal.TextSecondary
-			if status == "complete" && t.Provider != ProviderClaude {
-				icon, color = icons.check, pal.Success
+			switch status {
+			case "complete":
+				if t.Provider != ProviderClaude {
+					icon, color = icons.check, pal.Success
+				}
+			case "blocked", "usageLimited", "budgetLimited":
+				icon, color = icons.alertCircle, pal.Warning
+			case "paused":
+				icon, color = pauseIcon, pal.TextMuted
+			case "active":
+				color = pal.Link
 			}
-			ui.Icon(icon).Style(style.FontSize(14), style.TextColor(color), style.NoShrink(true))
+			if status == "active" && !ui.Current().Preferences().ReduceMotion {
+				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(color), style.Opacity(components.LivePulseOpacity()), style.NoShrink(true))
+			} else {
+				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(color), style.NoShrink(true))
+			}
 			label := a.t(goalStatusKey(t.Provider, status))
-			ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.MinWidth(0))
+			ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.NoShrink(true))
 			preview := strings.Join(strings.Fields(g.Objective), " ")
 			if tab.goalExpanded {
 				preview = ""
@@ -70,22 +88,37 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 					}).Disabled(t.goalActionPending(key) || t.Provider == ProviderCodex && t.pendingGoal != "")
 				}
 			}
+			expandLabel := a.t("goal.expand")
+			expandKey := "expand"
 			if tab.goalExpanded {
-				button("collapse", icons.chevronsIn, false, func() { tab.goalExpanded = false })
-			} else {
-				button("expand", icons.chevronD, false, func() { tab.goalExpanded = true })
+				expandLabel = a.t("goal.collapse")
+				expandKey = "collapse"
 			}
+			toggleBtn := ui.ButtonBase().Key(key+expandKey).Label(expandLabel).Tooltip(expandLabel).Style(
+				style.Width(24), style.Height(24), style.Radius(8), style.Align(style.Center), style.Justify(style.Center),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+				style.Hover(style.Background(pal.SurfaceHover)), components.PressScale(0.94), components.HoverTransition,
+			).OnClick(func() {
+				if t.goal == g && t.ID == tab.ThreadID {
+					a.focusPane(pane)
+					tab.goalExpanded = !tab.goalExpanded
+					bumpSig(t.goalRev)
+				}
+			})
+			toggleBtn.Children(func() {
+				components.AnimatedChevron(icons.chevronR, tab.goalExpanded, 13, pal.TextMuted)
+			})
 		})
 		if tab.goalExpanded {
-			ui.ScrollView().Key(key+"details").Style(style.Width(style.Fill), style.MaxHeight(144)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Padding(4, 10, 8, 18), style.Gap(6)).Children(func() {
+			ui.ScrollView().Key(key+"details").Style(style.Width(style.Fill), style.MaxHeight(144), components.DisclosureTransition).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(4, 8, 4, 20), style.Gap(6)).Children(func() {
 					ui.Text(g.Objective).Style(style.Width(style.Fill), style.FontSize(13), style.TextColor(pal.Text)).Selectable()
 					if g.TokensUsed > 0 || g.TokenBudget > 0 {
 						count := fmt.Sprint(g.TokensUsed)
 						if g.TokenBudget > 0 {
 							count += fmt.Sprintf(" / %d", g.TokenBudget)
 						}
-						ui.Text(a.tf("chat.tokensUsed", map[string]any{"count": count})).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+						ui.Text(a.tf("chat.tokensUsed", map[string]any{"count": count})).Style(style.FontSize(12), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextSecondary))
 					}
 					if g.LastCheck != "" {
 						ui.Text(a.tf("goal.checkNumber", map[string]any{"count": g.Checks})).Style(style.FontSize(12), style.TextColor(pal.TextMuted))

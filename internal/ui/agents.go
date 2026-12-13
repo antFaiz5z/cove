@@ -33,7 +33,10 @@ func (a *App) renderAgents(p components.Palette) {
 			lib.provider = a.preferredAgent(a.selectableAgents()).Provider
 		}
 	}
-	collapsed := ui.NewSignal(false)
+	if a.flow.agentsCollapsed == nil {
+		a.flow.agentsCollapsed = ui.NewSignal(false)
+	}
+	collapsed := a.flow.agentsCollapsed
 	toggle := func() {
 		label := a.t("tab.toggleSidebarLabel")
 		components.IconButton(p, label, icons.panelLeft, false).Key("agents-toggle").Tooltip(label).OnClick(func() { collapsed.Set(!collapsed.Peek()) })
@@ -42,13 +45,17 @@ func (a *App) renderAgents(p components.Palette) {
 	labels := []string{a.t("agents.mine"), a.t("flow.roles"), a.t("agents.team")}
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool { return !collapsed.Get() }, func() {
-			ui.Column().Key("agents-sidebar").Style(s.Width(272), s.Height(s.Fill), s.Background(p.Stage), s.NoShrink(true), s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+			ui.Column().Key("agents-sidebar").Style(
+				s.Width(272), s.Height(s.Fill), s.Background(p.Stage), s.NoShrink(true),
+				s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle),
+				components.SidePanelLeftTransition,
+			).Children(func() {
 				ui.Row().DragWindow().Style(sidebarHeader).Children(func() {
-					ui.Text(a.t("agents.title")).Style(s.TextColor(p.Text), s.FontSize(15), s.FontWeight(components.WeightMedium), s.Grow(1))
+					ui.Text(a.t("agents.title")).Style(s.TextColor(p.Text), s.FontSize(15), s.FontWeight(components.WeightMedium), s.LetterSpacing(components.TrackingHeading), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					toggle()
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Padding(14, 10, 8, 10), s.Align(s.Center)).Children(func() {
-					components.Segmented(p, lib.tab, false, labels...)
+					components.Segmented(p, lib.tab, true, labels...)
 				})
 				ui.DynamicOn(lib.tab.Get, func(tab int) {
 					ui.ScrollView().Key("agents-nav-"+strconv.Itoa(tab)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 10, 16, 10), s.Gap(3)).Children(func() {
@@ -132,17 +139,27 @@ func (a *App) renderAgentList(p components.Palette, tab int) {
 		ui.Text(text).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.Padding(12, 10, 6, 10))
 	}
 	item := func(key, title string, prov Provider, active bool, selectItem func()) {
-		btn := ui.ButtonBase().Key(key).Label(title).Tooltip(title).Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Align(s.Center), s.Gap(10), s.Radius(9), s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceHover)), s.Focused(s.Background(p.SurfaceActive)), components.HoverTransition).OnClick(func() { selectItem(); bumpSig(a.sig.flowRev) })
+		btn := ui.ButtonBase().Key(key).Label(title).Tooltip(title).Style(
+			s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Align(s.Center), s.Gap(10), s.Radius(9),
+			s.Cursor(s.CursorPointer), s.Focused(s.Background(p.SurfaceActive)),
+			components.PressScale(0.99), components.HoverTransition,
+		).OnClick(func() { selectItem(); bumpSig(a.sig.flowRev) })
 		if active {
-			btn.Style(s.Background(p.SurfaceActive))
+			btn.Style(s.Background(p.SurfaceActive), s.Hover(s.Background(p.SurfaceActive)))
+		} else {
+			btn.Style(s.Hover(s.Background(p.SurfaceHover)))
 		}
 		btn.Children(func() {
 			if prov != "" {
 				renderProviderIcon(prov, 16, p)
 			} else {
-				ui.Icon(icons.split).Style(s.FontSize(16), s.TextColor(p.TextSecondary))
+				ui.Icon(icons.split).Style(s.FontSize(16), s.TextColor(p.TextSecondary), s.NoShrink(true))
 			}
-			ui.Text(title).Style(s.TextColor(p.Text), s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			w := components.WeightRegular
+			if active {
+				w = components.WeightMedium
+			}
+			ui.Text(title).Style(s.TextColor(p.Text), s.FontSize(13), s.FontWeight(w), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 		})
 	}
 	switch tab {

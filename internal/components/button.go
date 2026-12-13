@@ -16,6 +16,7 @@ func PrimaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.97),
 		HoverTransition,
 	)
@@ -24,6 +25,30 @@ func PrimaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 			ui.Icon(icon).Style(s.FontSize(13), s.TextColor(pal.PrimaryText))
 		}
 		ui.Text(label).Style(s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(pal.PrimaryText), s.SingleLine(true))
+	})
+	return btn
+}
+
+// DangerButton renders a solid semantic danger CTA for destructive confirmations.
+func DangerButton(pal Palette, label string, icon *ui.SVG) ui.Element {
+	btn := ui.ButtonBase().Label(label).Style(
+		s.Padding(6, 13),
+		s.Radius(RadiusControl),
+		s.Background(pal.Danger),
+		s.TextColor(pal.DangerText),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(pal.Danger.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+		PressScale(0.97),
+		HoverTransition,
+	)
+	btn.Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.FontSize(13), s.TextColor(pal.DangerText))
+		}
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(WeightMedium), s.TextColor(pal.DangerText), s.SingleLine(true))
 	})
 	return btn
 }
@@ -44,6 +69,7 @@ func PrimaryKeycapButton(pal Palette, label, keycap, accessibleLabel string) ui.
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.PrimaryBg.Alpha(0.88)), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.97),
 		HoverTransition,
 	)
@@ -67,6 +93,7 @@ func SecondaryButton(pal Palette, label string, icon *ui.SVG) ui.Element {
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.SurfaceMuted), s.BorderColor(pal.BorderStrong), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft})),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.975),
 		HoverTransition,
 	)
@@ -100,6 +127,7 @@ func GhostButton(pal Palette, label string, icon *ui.SVG, textColor s.Color, act
 		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.TextColor(fg),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.97),
 		HoverTransition,
 	}
@@ -136,6 +164,7 @@ func IconButton(pal Palette, label string, icon *ui.SVG, active bool) ui.Element
 		s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.94),
 		HoverTransition,
 	}

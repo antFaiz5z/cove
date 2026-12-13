@@ -365,3 +365,45 @@ func TestMenuItemPreservesShortcutWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestDangerButtonAndSegmentedOptions(t *testing.T) {
+	selected := ui.NewSignal(0)
+	picked := -1
+	dangerClicks := 0
+	disabledClicks := 0
+	pal := NewPalette(false)
+
+	tester := ui.NewTester(func() {
+		ui.Current().SetTheme(UITheme(pal))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+			SegmentedOptions(pal, selected, false, func(i int) {
+				picked = i
+				selected.Set(i)
+			},
+				SegmentedOption{Key: "opt-board", Label: "Board"},
+				SegmentedOption{Key: "opt-list", Label: "List"},
+			)
+			DangerButton(pal, "Delete run", nil).OnClick(func() { dangerClicks++ })
+			PrimaryButton(pal, "Disabled action", nil).Disabled(true).OnClick(func() { disabledClicks++ })
+		})
+	}, 420, 220)
+
+	if err := tester.Click("List"); err != nil {
+		t.Fatalf("click List: %v", err)
+	}
+	if picked != 1 || selected.Peek() != 1 {
+		t.Fatalf("expected picked=1 selected=1, got %d / %d", picked, selected.Peek())
+	}
+	if err := tester.Click("Delete run"); err != nil {
+		t.Fatalf("click Delete run: %v", err)
+	}
+	if dangerClicks != 1 {
+		t.Fatalf("expected 1 danger click, got %d", dangerClicks)
+	}
+	_ = tester.Click("Disabled action")
+	if disabledClicks != 0 {
+		t.Fatalf("expected disabled button to ignore clicks, got %d", disabledClicks)
+	}
+	tester.Advance(220 * time.Millisecond)
+	checkCleanSignals(t, tester)
+}

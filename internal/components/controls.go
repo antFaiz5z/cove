@@ -11,10 +11,29 @@ type segmentedMatch struct {
 
 type navItemMatch struct{}
 
+// SegmentedOption describes a single segment in SegmentedOptions.
+type SegmentedOption struct {
+	Key      string
+	Label    string
+	Icon     *ui.SVG
+	IconOnly bool
+	Tooltip  string
+}
+
 // Segmented renders Arc UI's muted pill track with a spring-animated sliding
 // raised thumb (via MyGo's Match layoutId transition). Set stretch=true to fill
 // the available width evenly, or stretch=false to hug labels without truncating.
 func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...string) {
+	opts := make([]SegmentedOption, len(labels))
+	for i, lbl := range labels {
+		opts[i] = SegmentedOption{Label: lbl}
+	}
+	SegmentedOptions(pal, selected, stretch, nil, opts...)
+}
+
+// SegmentedOptions renders a spring-animated segmented control supporting
+// optional icons, icon-only tabs, custom keys, tooltips, and an onSelect hook.
+func SegmentedOptions(pal Palette, selected *ui.Signal[int], stretch bool, onSelect func(int), opts ...SegmentedOption) {
 	rowAttrs := []s.Attr{
 		s.Padding(3),
 		s.Gap(2),
@@ -29,12 +48,21 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 		rowAttrs = append(rowAttrs, s.Width(s.Fill))
 	}
 	ui.Row().Style(rowAttrs...).Children(func() {
-		for idx, lbl := range labels {
+		for idx, opt := range opts {
 			i := idx
-			label := lbl
+			item := opt
+			key := item.Key
+			if key == "" {
+				key = item.Label
+			}
 			isActive := func() bool { return selected.Get() == i }
+			pad := s.Padding(4, 10)
+			if item.IconOnly {
+				pad = s.Padding(4, 8)
+			}
 			btnAttrs := []s.Attr{
-				s.Padding(4, 10),
+				pad,
+				s.Gap(5),
 				s.Radius(8),
 				s.Justify(s.Center),
 				s.Align(s.Center),
@@ -58,11 +86,20 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 				HoverTransition,
 			}
 			if stretch {
-				btnAttrs = append(btnAttrs, s.Grow(1))
+				btnAttrs = append(btnAttrs, s.Grow(1), s.MinWidth(0))
 			}
-			btn := ui.ButtonBase().Key(label).Label(label).Style(btnAttrs...).OnClick(func() {
+			btn := ui.ButtonBase().Key(key).Label(item.Label).Style(btnAttrs...).OnClick(func() {
+				if onSelect != nil {
+					onSelect(i)
+					return
+				}
 				selected.Set(i)
 			})
+			if item.Tooltip != "" {
+				btn.Tooltip(item.Tooltip)
+			} else if item.IconOnly && item.Label != "" {
+				btn.Tooltip(item.Label)
+			}
 			btn.Children(func() {
 				ui.Show(isActive, func() {
 					// Sliding raised thumb matched across siblings via the selected signal.
@@ -88,14 +125,19 @@ func Segmented(pal Palette, selected *ui.Signal[int], stretch bool, labels ...st
 						}),
 					)
 				})
-				// Keep weight constant across active/inactive segments per Arc UI so
-				// only the sliding highlight and text color move without width jitter.
-				ui.Text(label).Style(
-					s.ZIndex(1),
-					s.FontSize(12),
-					s.FontWeight(WeightMedium),
-					s.SingleLine(true),
-				)
+				if item.Icon != nil {
+					ui.Icon(item.Icon).Style(s.ZIndex(1), s.FontSize(13), s.NoShrink(true))
+				}
+				if !item.IconOnly && item.Label != "" {
+					// Keep weight constant across active/inactive segments per Arc UI so
+					// only the sliding highlight and text color move without width jitter.
+					ui.Text(item.Label).Style(
+						s.ZIndex(1),
+						s.FontSize(12),
+						s.FontWeight(WeightMedium),
+						s.SingleLine(true),
+					)
+				}
 			})
 		}
 	})
@@ -287,7 +329,7 @@ func Switch(pal Palette, key string, value *ui.Signal[bool], label string, onTog
 		s.Justify(s.Start),
 		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),
-		s.Disabled(s.Cursor(s.CursorDefault)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		PressScale(0.95),
 		HoverTransition,
 	).OnClick(func() {

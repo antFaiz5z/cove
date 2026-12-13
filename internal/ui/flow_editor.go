@@ -12,8 +12,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func flowTextArea(p components.Palette, key string, value *ui.Signal[string], hint string) {
-	ui.TextAreaBase(value).Placeholder(hint).Lines(3, 8).Key(key).Label(hint).Style(s.Width(s.Fill), s.Padding(12), s.FontSize(13), s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl))
+func flowTextArea(p components.Palette, key string, value *ui.Signal[string], hint string) *ui.TextAreaElement {
+	el := ui.TextAreaBase(value).Placeholder(hint).Lines(3, 8)
+	el.Key(key).Label(hint).Style(
+		s.Width(s.Fill), s.Padding(12), s.FontSize(13),
+		s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted),
+		s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border),
+		s.Radius(components.RadiusControl),
+		s.Hover(s.BorderColor(p.BorderStrong)),
+		s.Focused(s.BorderColor(p.BorderStrong)),
+		components.HoverTransition,
+	)
+	return el
 }
 
 func flowLabel(p components.Palette, text string) {
@@ -84,18 +94,40 @@ func (a *App) renderRoleAgentOption(p components.Palette, opt modelOption, selec
 
 func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh func()) {
 	current := Provider(w.role.Provider)
-	open := ui.NewSignal(false)
+	open := a.flowPickerOpen("role-provider")
 	label := modelLabelFor(current)
 	trigger := ui.ButtonBase().Key("role-provider").Label(label).Style(
 		s.Width(roleAgentWidth), s.Height(38), s.Padding(0, 12), s.Gap(10), s.Align(s.Center),
-		s.Radius(components.RadiusControl), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border),
+		s.Radius(components.RadiusControl),
+		s.Background(func() s.Color {
+			if open.Get() {
+				return p.SurfaceMuted
+			}
+			return p.Background
+		}),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if open.Get() {
+				return p.BorderStrong
+			}
+			return p.Border
+		}),
 		s.Cursor(s.CursorPointer), s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderStrong)),
-		s.Focused(s.BorderColor(p.BorderStrong)), components.HoverTransition,
+		s.Focused(s.BorderColor(p.BorderStrong)), components.PressScale(0.99), components.HoverTransition,
 	).OnClick(func() { open.Set(!open.Peek()) })
 	trigger.Children(func() {
 		renderProviderIcon(current, 17, p)
-		ui.Text(label).Style(s.Grow(1), s.FontSize(13), s.TextColor(p.Text), s.SingleLine(true))
-		ui.Icon(icons.chevronD).Style(s.FontSize(14), s.TextColor(p.TextSecondary))
+		ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.TextColor(p.Text), s.SingleLine(true))
+		ui.Icon(icons.chevronD).Style(
+			s.FontSize(14), s.TextColor(p.TextSecondary), s.NoShrink(true),
+			s.Rotate(func() float32 {
+				if open.Get() {
+					return 180
+				}
+				return 0
+			}),
+			ui.Animate(&ui.Transition{Animation: components.AnimSpring, Pose: true}),
+		)
 	})
 	pick := func(provider Provider) {
 		open.Set(false)
@@ -108,7 +140,7 @@ func (a *App) renderRoleAgentPicker(p components.Palette, w *roleForm, refresh f
 	}
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
 		query := ui.NewSignal("")
-		panel.Key("role-provider-options").Style(components.MenuSurface(p), s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
+		panel.Key("role-provider-options").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
 			components.SearchInput(p, query, a.t("flow.findAgent"), icons.search).Key("role-provider-search").AutoFocus()
 			ui.Dynamic(func() {
 				q := strings.ToLower(strings.TrimSpace(query.Get()))
@@ -253,7 +285,7 @@ func (a *App) pickFlowRole(p components.Palette, key string, slot *config.AgentR
 	if id == "" {
 		id = a.t("flow.agentRequired")
 	}
-	flowPicker(p, key, id, options, func(v string) {
+	a.flowPicker(p, key, id, options, func(v string) {
 		*slot = config.AgentRole{Provider: v, Model: a.DefaultModels[Provider(v)]}
 		for _, r := range a.flow.roles {
 			if r.ID == v {
@@ -287,7 +319,7 @@ func (a *App) pickWorkerRole(p components.Palette, key string, slot *config.Agen
 	if strings.HasPrefix(key, "reassign-") {
 		id = a.t("flow.reassign")
 	}
-	flowPicker(p, key, id, options, func(v string) {
+	a.flowPicker(p, key, id, options, func(v string) {
 		for _, w := range workers {
 			if w.ID == v {
 				*slot = w.Role
@@ -364,7 +396,7 @@ func (a *App) renderFlowEditor(p components.Palette) {
 			components.SecondaryButton(p, a.t("sidebar.addRepoTitle"), icons.folder).OnClick(func() { a.goFlow(""); a.addLocalRepoDialog() })
 			return
 		}
-		flowPicker(p, "flow-repo", d.RepoID, repos, func(id string) {
+		a.flowPicker(p, "flow-repo", d.RepoID, repos, func(id string) {
 			if id != d.RepoID {
 				d.Source = ""
 				w.check.Set("")
@@ -382,10 +414,16 @@ func (a *App) renderFlowEditor(p components.Palette) {
 			for _, b := range a.repoBranches(*repo) {
 				branches = append(branches, flowOption{b, b})
 			}
-			flowPicker(p, "flow-branch", d.Base, branches, func(v string) { d.Base = v; bumpSig(a.sig.flowRev) })
+			a.flowPicker(p, "flow-branch", d.Base, branches, func(v string) { d.Base = v; bumpSig(a.sig.flowRev) })
 		}
 	})
-	flowTextArea(p, "flow-goal", w.prompt, a.t("flow.goal"))
+	flowTextArea(p, "flow-goal", w.prompt, a.t("flow.goal")).OnTextKey(func(k ui.TextKey) bool {
+		if k.Key == ui.KeyEnter && k.Mods&ui.Cmd != 0 {
+			a.submitFlow("build")
+			return true
+		}
+		return false
+	})
 	components.TextField(p, "flow-check", w.check, a.t("flow.command"))
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		flowLabel(p, a.t("flow.roles"))
@@ -493,7 +531,7 @@ func (a *App) submitFlow(state string) {
 
 func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 	provider := Provider(w.role.Provider)
-	open := ui.NewSignal(false)
+	open := a.flowPickerOpen("role-model")
 	ui.Dynamic(func() {
 		a.sig.settingsRev.Get()
 		choices := a.modelsForProvider(provider)
@@ -507,16 +545,44 @@ func (a *App) renderRoleModel(p components.Palette, w *roleForm) {
 				label = ch.Label
 			}
 		}
-		trigger := ui.ButtonBase().Key("role-model").Label(label).Style(s.Width(s.Fill), s.Height(38), s.Padding(0, 12), s.Align(s.Center), s.Gap(8), s.Background(p.Background), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(components.RadiusControl), s.Cursor(s.CursorPointer), s.Hover(s.BorderColor(p.BorderStrong))).OnClick(func() { open.Set(!open.Peek()) })
+		trigger := ui.ButtonBase().Key("role-model").Label(label).Tooltip(label).Style(
+			s.Width(s.Fill), s.Height(38), s.Padding(0, 12), s.Align(s.Center), s.Gap(8),
+			s.Background(func() s.Color {
+				if open.Get() {
+					return p.SurfaceMuted
+				}
+				return p.Background
+			}),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				if open.Get() {
+					return p.BorderStrong
+				}
+				return p.Border
+			}),
+			s.Radius(components.RadiusControl), s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderStrong)),
+			s.Focused(s.BorderColor(p.BorderStrong)),
+			components.PressScale(0.99), components.HoverTransition,
+		).OnClick(func() { open.Set(!open.Peek()) })
 		trigger.Children(func() {
 			ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(13), s.TextColor(p.Text))
-			ui.Icon(icons.chevronD).Style(s.FontSize(14), s.TextColor(p.TextSecondary))
+			ui.Icon(icons.chevronD).Style(
+				s.FontSize(14), s.TextColor(p.TextSecondary), s.NoShrink(true),
+				s.Rotate(func() float32 {
+					if open.Get() {
+						return 180
+					}
+					return 0
+				}),
+				ui.Animate(&ui.Transition{Animation: components.AnimSpring, Pose: true}),
+			)
 		})
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
-			panel.Key("role-model-menu").Style(components.MenuSurface(p), s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
+			panel.Key("role-model-menu").Style(components.MenuSurface(p), components.PopoverDownTransition, s.Width(roleAgentWidth), s.Padding(6), s.Gap(6)).Children(func() {
 				pick := func(id string) { open.Set(false); w.model.Set(id) }
 				a.renderCustomModelRow(p, "role-model-", pick)
-				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
+				ui.ScrollView().Key("role-model-scroll").Style(s.Width(s.Fill), s.MaxHeight(238)).Children(func() {
 					row := func(id, name string) {
 						var icon *ui.SVG
 						if current == id {
@@ -550,7 +616,7 @@ func (a *App) renderFlowTemplates(p components.Palette) {
 			opts = append(opts, flowOption{run.ID, a.flowProjectName(run) + " · " + run.Goal})
 		}
 	}
-	flowPicker(p, "flow-templates", a.t("flow.templates"), opts, func(id string) {
+	a.flowPicker(p, "flow-templates", a.t("flow.templates"), opts, func(id string) {
 		for _, run := range a.flow.runs {
 			if run.ID == id {
 				a.editFlow(run, nil)
