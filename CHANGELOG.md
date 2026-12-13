@@ -4,6 +4,18 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.29.0-beta.2 (2026-12-13)
+
+Changes since `v0.29.0-beta.1`.
+
+- fix(ui): render Markdown images inside mixed paragraphs (#171)
+- feat(desktop): resume multi-agent workflows after merge conflicts
+- fix(ui): place last user message actions below the bubble (#170)
+- feat(settings): add one-click CLI installation in Agents settings (#169)
+- fix(i18n): rename Agents directory first tab to Agents
+- fix(ui): unify empty states across orchestration, agents, diff, and settings
+- feat(ui): show Droid token multipliers in model pickers (#168)
+
 ## v0.29.0-beta.1 (2026-12-13)
 
 Changes since `v0.28.0`.
