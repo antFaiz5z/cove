@@ -314,8 +314,10 @@ func (a *App) scheduleBatch(f *config.Flow) {
 		}()
 	}
 	if batchComplete(f) {
-		f.State = "integrate"
-	} else if !flowRunning(f) {
+		a.finishBatch(f)
+		return
+	}
+	if !flowRunning(f) {
 		for _, i := range wave {
 			step := stepAt(f, i)
 			if !workerFinished(step) && step.Hold == "" {

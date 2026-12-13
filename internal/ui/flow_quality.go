@@ -182,6 +182,9 @@ func (a *App) assignFinding(f *config.Flow, ids []string) {
 		}
 	}
 	a.requestRepair(f, owner)
+	if f.Autonomy == config.AutonomyAutoIntegrate {
+		return
+	}
 	// Inferred owners are a UI suggestion only. Explicit, unambiguous findings
 	// share a single retry budget across both gates and confer no commit grant.
 	if len(ids) == 1 && f.RepairOwner != "" && f.Reviewed != "" && f.Repairs < 2 {

@@ -293,3 +293,21 @@ func TestSavedRepoNonGitAndSubReposRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected multi-repo folder: %+v", got.Repos[1])
 	}
 }
+
+func TestFlowAutonomyJSON(t *testing.T) {
+	for input, want := range map[string]string{
+		`{"id":"legacy"}`:               "strict",
+		`{"autonomy":"strict"}`:         "strict",
+		`{"autonomy":"unknown"}`:        "strict",
+		`{"autonomy":"auto_integrate"}`: "auto_integrate",
+	} {
+		var f Flow
+		if err := json.Unmarshal([]byte(input), &f); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(f)
+		if err != nil || !strings.Contains(string(data), `"autonomy":"`+want+`"`) {
+			t.Errorf("%s: expected %s after round trip, err=%v", input, want, err)
+		}
+	}
+}

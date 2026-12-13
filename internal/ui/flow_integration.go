@@ -8,12 +8,30 @@ import (
 	"cove/internal/git"
 )
 
-func (a *App) integrateFlow(f *config.Flow) {
-	a.integrateApproved(f, "")
+// Only fresh worker batches may skip confirmation. A repair checkpoint
+// still needs its own turn-specific grant, even under auto integration.
+func (a *App) finishBatch(f *config.Flow) {
+	f.State = "integrate"
+	if f.Autonomy == config.AutonomyAutoIntegrate && f.Phase == "build" &&
+		f.Advice == "" && f.ToolPlan == "" && !a.flowBusy(f) {
+		a.integrateApproved(f, "")
+		return
+	}
+	a.flowTransition(f)
 }
 
 func (a *App) integrateApproved(f *config.Flow, approvedHead string) {
+	if f.Autonomy == config.AutonomyAutoIntegrate && a.budgetReached(f) {
+		// Resume at the manual gate. Never replay a finished turn or its grant.
+		f.State, f.Phase, f.Error = "paused", f.State, a.t("flow.budgetHit")
+		a.flowTransition(f)
+		return
+	}
 	a.integrateBatch(f, approvedHead, nil)
+}
+
+func (a *App) integrateFlow(f *config.Flow) {
+	a.integrateBatch(f, "", nil)
 }
 
 func (a *App) integrateBatch(f *config.Flow, approvedHead string, resolution *git.MergePreview) {

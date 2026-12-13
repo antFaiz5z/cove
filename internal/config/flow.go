@@ -1,5 +1,7 @@
 package config
 
+import "encoding/json"
+
 // AgentRole is copied into an orchestration so later edits to the library do
 // not silently change the instructions or model of a running task.
 type AgentRole struct {
@@ -79,7 +81,13 @@ type FlowEvent struct {
 	Provider string `json:"provider,omitempty"`
 }
 
+const (
+	AutonomyStrict        = "strict"
+	AutonomyAutoIntegrate = "auto_integrate"
+)
+
 type Flow struct {
+	Autonomy string `json:"autonomy,omitempty"`
 	ToolPlan string `json:"tool_plan,omitempty"`
 	Advice   string `json:"advice,omitempty"`
 
@@ -121,4 +129,18 @@ type Flow struct {
 	BaseSHA       string       `json:"base_sha,omitempty"`
 	Reviewed      string       `json:"reviewed,omitempty"`
 	Archived      bool         `json:"archived,omitempty"`
+}
+
+// Missing or unrecognized policies must never grant permission to commit.
+func (f *Flow) UnmarshalJSON(data []byte) error {
+	type plainFlow Flow
+	next := plainFlow{Autonomy: AutonomyStrict}
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	if next.Autonomy != AutonomyAutoIntegrate {
+		next.Autonomy = AutonomyStrict
+	}
+	*f = Flow(next)
+	return nil
 }
