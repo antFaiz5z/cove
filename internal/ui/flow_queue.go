@@ -352,10 +352,21 @@ func (a *App) checkFlowCompletion(th *Thread, m *Message) {
 		return
 	}
 	text := strings.TrimSpace(m.Text)
-	idx := strings.LastIndexByte(text, '\n')
-	last := strings.Trim(strings.TrimSpace(text[idx+1:]), "*_`")
-	if last == taskReceipt && idx > 0 {
-		m.Text = strings.TrimSpace(text[:idx])
+	lines := strings.Split(text, "\n")
+	last := strings.Trim(strings.TrimSpace(lines[len(lines)-1]), "*_`")
+	if f.Phase == "build" {
+		// A tool call is provisional until the turn exits without a blocker or failure.
+		report, receipt, conflict := workerReceipt(lines)
+		if !conflict && (m.taskResult != nil || receipt) {
+			stepAt(f, i).Result = m.taskResult
+			m.Text = report
+			if m.Text == "" && m.taskResult != nil {
+				m.Text = m.taskResult.Summary
+			}
+			return
+		}
+	} else if last == taskReceipt && len(lines) > 1 {
+		m.Text = strings.TrimSpace(strings.Join(lines[:len(lines)-1], "\n"))
 		return
 	}
 	m.outcome = agent.TurnInterrupted
@@ -363,6 +374,31 @@ func (a *App) checkFlowCompletion(th *Thread, m *Message) {
 	if last != "" && last != taskReceipt {
 		m.lastError += "\n" + truncateRunes(last, 180)
 	}
+}
+
+func workerReceipt(lines []string) (report string, receipt, conflict bool) {
+	marker := -1
+	for i, line := range lines {
+		if verdict := parseVerdictLine(line); len(verdict) > 0 && verdict[0] != "COVE_PASS" {
+			return "", false, true
+		}
+		if i < len(lines)-3 {
+			continue
+		}
+		clean := strings.TrimSpace(line)
+		if strings.HasPrefix(clean, "⚠") {
+			return "", false, true
+		}
+		if strings.TrimRight(strings.TrimLeft(clean, "*_`"), "*_`.!。！") == taskReceipt {
+			marker = i
+		}
+	}
+	if marker >= 0 {
+		// Keep the short report requirement for text-only clients.
+		receipt = strings.TrimSpace(strings.Join(lines[:marker], "\n")) != ""
+		lines = slices.Delete(lines, marker, marker+1)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n")), receipt, false
 }
 
 var quotaStatus = regexp.MustCompile(`(?i)\b(?:http|status|error|rejected|code)[ :()=]*429\b|^429\b|\bquota\b|\brate[ _-]?limit|usage limit|额度|配额|too many requests`)

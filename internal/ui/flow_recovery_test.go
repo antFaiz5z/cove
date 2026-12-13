@@ -186,3 +186,62 @@ func TestFlowRecoveryStage(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowWorkerCompletion(t *testing.T) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "seed")
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	repo := Repo{ID: "repo-801", Name: "fixture", Path: root, BaseBranch: "main"}
+	a.Repos = []Repo{repo}
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(repo, "Sample task", [4]config.AgentRole{role, role, role, role})
+	cases := []struct {
+		id, reply  string
+		tool, done bool
+	}{
+		{"tool", "", true, true},
+		{"conflict", "COVE_BLOCKED", true, false},
+		{"fallback", "Report\nCOVE_TASK_DONE", false, true},
+		{"suffix", "Report\n**COVE_TASK_DONE**。\nThanks!\n\n", false, true},
+		{"inline", "Mention COVE_TASK_DONE.", false, false},
+		{"stale", "Report\nCOVE_TASK_DONE\na\nb\nc", false, false},
+	}
+	runner := make(flowRunner, len(cases))
+	a.Runner = runner
+	for _, tc := range cases {
+		f.Tasks = append(f.Tasks, config.FlowTask{ID: tc.id, Title: tc.id, Role: role})
+	}
+	f.Parallel = len(cases)
+	a.showFlow(f)
+	a.startFlow(f, "build")
+	for range cases {
+		frameUntil(t, tt, "worker", func() bool { return len(runner) > 0 })
+		turn := <-runner
+		for i, tc := range cases {
+			if f.Tasks[i].Step.ThreadID != turn.req.ThreadID {
+				continue
+			}
+			if tc.tool {
+				turn.emit(agent.Event{Kind: agent.EventFlowTool, ToolID: "finish_task", Text: `{"summary":"Sample result","changed_files":["sample.go"],"verification_notes":"Synthetic check"}`})
+			}
+			if tc.reply != "" {
+				turn.emit(agent.Event{Kind: agent.EventText, Text: tc.reply})
+			}
+			turn.emit(agent.Event{Kind: agent.EventDone})
+			tt.Frame()
+			if step := f.Tasks[i].Step; step.Done != tc.done || !tc.done && step.Hold == "" {
+				t.Errorf("%s: %+v", tc.id, step)
+			}
+			break
+		}
+	}
+	prompt := a.flowPrompt(f, flowTest)
+	for _, want := range []string{"Sample result", "sample.go", "Synthetic check"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("missing handoff %q", want)
+		}
+	}
+}

@@ -72,6 +72,12 @@ func (a *App) applyFlowTool(th *Thread, msg *Message, ev agent.Event) {
 			a.savePreferences()
 		}
 	case "worker":
+		if ev.ToolID == "finish_task" {
+			if result, ok := agent.ParseTaskResult([]byte(ev.Text)); ok {
+				msg.taskResult = result
+			}
+			return
+		}
 		var report struct{ Message string }
 		if json.Unmarshal([]byte(ev.Text), &report) != nil {
 			return

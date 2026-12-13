@@ -40,10 +40,17 @@ type TeamWorker struct {
 	Role AgentRole `json:"role"`
 }
 
+type TaskResult struct {
+	Summary           string   `json:"summary"`
+	ChangedFiles      []string `json:"changed_files"`
+	VerificationNotes string   `json:"verification_notes"`
+}
+
 type FlowStep struct {
-	RerunRole *AgentRole `json:"rerun_role,omitempty"`
-	Help      string     `json:"help,omitempty"`
-	Guidance  string     `json:"guidance,omitempty"`
+	Result    *TaskResult `json:"result,omitempty"` // Immutable after successful turn completion.
+	RerunRole *AgentRole  `json:"rerun_role,omitempty"`
+	Help      string      `json:"help,omitempty"`
+	Guidance  string      `json:"guidance,omitempty"`
 
 	ReportID string `json:"report_id,omitempty"`
 	Hold     string `json:"hold,omitempty"`

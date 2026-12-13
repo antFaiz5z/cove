@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/rand"
+	"slices"
+	"unicode/utf8"
+
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/config"
 )
 
 // An endpoint belongs to exactly one CLI turn. Neither a caller-supplied
@@ -21,7 +27,7 @@ func flowToolAllowed(mode, name string) bool {
 	case "quality":
 		return name == "submit_result"
 	case "worker":
-		return name == "report_progress" || name == "request_help"
+		return name == "report_progress" || name == "request_help" || name == "finish_task"
 	case "assist":
 		return name == "revise_plan"
 	}
@@ -53,6 +59,14 @@ func flowToolList(mode string) []map[string]any {
 			value = map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": task}
 		}
 		tools = append(tools, map[string]any{"name": item.name, "description": item.description, "inputSchema": map[string]any{"type": "object", "additionalProperties": false, "required": []string{key}, "properties": map[string]any{key: value}}})
+	}
+	if mode == "worker" {
+		text := map[string]any{"type": "string", "minLength": 1, "maxLength": 1200}
+		tools = append(tools, map[string]any{
+			"name": "finish_task", "description": "Confirm completion with a summary, changed files and verification notes. Never submit while blocked.",
+			"inputSchema": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"summary", "changed_files", "verification_notes"},
+				"properties": map[string]any{"summary": text, "verification_notes": text, "changed_files": map[string]any{"type": "array", "maxItems": 12, "items": text}}},
+		})
 	}
 	return tools
 }
@@ -130,7 +144,8 @@ func (req *RunRequest) openFlowTools(emit func(Event)) (func(), error) {
 				fail(-32602, "Tool is unavailable for this turn")
 				break
 			}
-			if !validFlowArguments(mode, args) {
+			args, ok := validFlowArguments(name, args)
+			if !ok {
 				fail(-32602, "Invalid tool arguments")
 				break
 			}
@@ -153,21 +168,71 @@ func (req *RunRequest) openFlowTools(emit func(Event)) (func(), error) {
 	return func() { _ = server.Close() }, nil
 }
 
-func validFlowArguments(mode string, args json.RawMessage) bool {
-	if mode == "quality" {
+func validFlowArguments(name string, args json.RawMessage) (json.RawMessage, bool) {
+	switch name {
+	case "submit_result":
 		_, ok := ParseFlowResult(args)
-		return ok
+		return args, ok
+	case "finish_task":
+		result, ok := ParseTaskResult(args)
+		if !ok {
+			return nil, false
+		}
+		normalized, err := json.Marshal(result)
+		return normalized, err == nil
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(args, &fields) != nil || len(fields) != 1 {
-		return false
+		return nil, false
 	}
-	if mode == "worker" {
+	switch name {
+	case "report_progress", "request_help":
 		var msg string
-		return json.Unmarshal(fields["message"], &msg) == nil && strings.TrimSpace(msg) != "" && len([]rune(msg)) <= 1200
+		return args, json.Unmarshal(fields["message"], &msg) == nil && validTaskText(msg)
+	case "dispatch_tasks", "revise_plan":
+		var tasks []json.RawMessage
+		return args, json.Unmarshal(fields["tasks"], &tasks) == nil && len(tasks) > 0 && len(tasks) <= 12
 	}
-	var tasks []json.RawMessage
-	return json.Unmarshal(fields["tasks"], &tasks) == nil && len(tasks) > 0 && len(tasks) <= 12
+	return nil, false
+}
+
+func validTaskText(s string) bool {
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= 1200
+}
+
+func ParseTaskResult(raw []byte) (*config.TaskResult, bool) {
+	// Decode exactly three distinct fields. A map alone would hide duplicate keys.
+	var r config.TaskResult
+	fields := map[string]any{"summary": &r.Summary, "changed_files": &r.ChangedFiles, "verification_notes": &r.VerificationNotes}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if start, _ := d.Token(); start != json.Delim('{') || !json.Valid(raw) {
+		return nil, false
+	}
+	for d.More() {
+		key, _ := d.Token()
+		name := key.(string)
+		if fields[name] == nil || d.Decode(fields[name]) != nil {
+			return nil, false
+		}
+		delete(fields, name)
+	}
+	if !validTaskText(r.Summary) || !validTaskText(r.VerificationNotes) || r.ChangedFiles == nil || len(r.ChangedFiles) > 12 {
+		return nil, false
+	}
+	r.Summary = strings.TrimSpace(r.Summary)
+	r.VerificationNotes = strings.TrimSpace(r.VerificationNotes)
+	files := r.ChangedFiles[:0]
+	for _, file := range r.ChangedFiles {
+		if !validTaskText(file) {
+			return nil, false
+		}
+		file = strings.TrimSpace(file)
+		if !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	r.ChangedFiles = files
+	return &r, true
 }
 
 func (req RunRequest) claudeFlowTools() []string {
