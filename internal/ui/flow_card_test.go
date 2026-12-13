@@ -101,6 +101,90 @@ func TestFlowCoordinatorCard(t *testing.T) {
 	}
 }
 
+func TestFlowSplitTranscript(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		a, tt := newHeadlessApp(locale == "en", locale)
+		t.Cleanup(a.Close)
+		role := config.AgentRole{Provider: "claude"}
+		f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
+		f.Roles[1].Name = "Sample designer"
+		lead := a.activeThread()
+		f.Steps[flowPlan] = config.FlowStep{ThreadID: lead.ID, Done: true, ReportID: "report"}
+		f.State, f.Phase = "confirm", "split"
+		raw := `{"tasks":[{"id":"api","title":"Sample endpoint","role":"back"}]}`
+		lead.Messages = []*Message{
+			{ID: "report", Text: "Sample analysis"},
+			{ID: "request", IsUser: true, Text: a.flowPrompt(f, flowPlan)},
+			{ID: "result", Text: raw},
+		}
+		var err error
+		if f.Tasks, err = a.parseTasks(f, raw); err != nil {
+			t.Fatal(err)
+		}
+		a.restoreFlows(config.Preferences{Flows: a.savedFlows()})
+		f = a.flow.runs[0]
+		a.Sync()
+		tt.Frame()
+		check := func() {
+			t.Helper()
+			text := strings.Join(tt.Texts(), "\n")
+			if strings.Contains(text, "role = ") || strings.Contains(text, `"tasks"`) || !tt.HasText("Sample analysis") || !tt.HasText(a.t("flow.approve")) {
+				t.Errorf("internal task exchange leaked or plan controls lost: %s", text)
+			}
+		}
+		check()
+		if !tt.HasText(a.t("flow.readOnlyPlanning")) {
+			t.Error("coordinator does not show locked planning permissions")
+		}
+		if !strings.Contains(strings.Join(tt.Texts(), " "), "Sample designer") {
+			t.Error("missing notice for the member with no tasks")
+		}
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, "split-"+locale+".png"), tt.Image())
+		}
+		a.showFlowMember(f, flowPlan)
+		tt.Frame()
+		check()
+		if lead.Messages[2].Text != raw || displayMessageText(lead, &Message{ID: "ordinary", Text: raw}) != raw {
+			t.Fatal("changed stored plan or hid ordinary JSON")
+		}
+	}
+}
+
+func TestFlowEmptyAnalysis(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	role := config.AgentRole{Provider: "antigravity"}
+	f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
+	lead := a.activeThread()
+	lead.Provider = Provider(role.Provider)
+	f.Steps[flowPlan] = config.FlowStep{ThreadID: lead.ID, Done: true}
+	f.State, f.Phase = "confirm", "split"
+	f.Tasks = []config.FlowTask{{ID: "api", Title: "Sample endpoint", Role: role}}
+	lead.Messages = []*Message{{ID: "result", Text: `{"tasks":[]}`, flowSplit: true}}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(a.t("flow.approve")) || tt.HasText(a.t("chat.modeTUI")) || a.flowReport(f, flowPlan) != "" {
+		t.Error("empty analysis should leave a reviewable plan without a raw protocol report or an unsupported TUI")
+	}
+}
+
+func TestFlowInterruptedSplit(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	f := &config.Flow{Phase: "split"}
+	m := &Message{flowSplit: true, Text: `{"tasks":[{"id":"sample`, outcome: agent.TurnInterrupted}
+	a.handleTurnFailure(f, flowPlan, m)
+	if f.State != "paused" || f.Error != "" {
+		t.Fatalf("paused split showed partial task data: %q", f.Error)
+	}
+	m.outcome, m.lastError = agent.TurnFailed, "sample CLI error"
+	a.handleTurnFailure(f, flowPlan, m)
+	if f.State != "failed" || f.Error != m.lastError {
+		t.Fatal("lost split failure reason")
+	}
+}
+
 func TestFlowCardControls(t *testing.T) {
 	a, tt := newHeadlessApp(false, "en")
 	defer a.Close()

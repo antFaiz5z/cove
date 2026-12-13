@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -45,6 +46,20 @@ func TestClaudePrintWire(t *testing.T) {
 			os.Exit(94)
 		}
 	}
+	if os.Getenv("COVE_TEST_COORDINATOR") == "1" {
+		for _, tool := range []string{"ExitPlanMode", "Write", "Bash", "Agent", "mcp__sample__update"} {
+			_, _ = os.Stdout.WriteString(`{"type":"control_request","request_id":"` + tool + `","request":{"subtype":"can_use_tool","tool_name":"` + tool + `","input":{}}}` + "\n")
+			var reply struct {
+				Response struct {
+					ID       string `json:"request_id"`
+					Response struct{ Behavior string }
+				}
+			}
+			if input.Decode(&reply) != nil || reply.Response.ID != tool || reply.Response.Response.Behavior != "deny" {
+				os.Exit(95)
+			}
+		}
+	}
 	_, _ = os.Stdout.WriteString("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Synthetic reply\"}\n")
 	var extra json.RawMessage
 	if input.Decode(&extra) == nil {
@@ -58,6 +73,30 @@ func TestClaudePrintClosesInputAfterResult(t *testing.T) {
 	t.Run("image", func(t *testing.T) { testClaudePrint(t, true) })
 }
 
+func TestClaudeCoordinator(t *testing.T) {
+	t.Setenv("COVE_TEST_COORDINATOR", "1")
+	testClaudePrint(t, false)
+}
+
+func TestClaudeCoordinatorTools(t *testing.T) {
+	req := RunRequest{Provider: ProviderClaude, SessionID: "sample-session", Mode: ModeClaudePlan}
+	req.Coordinator = true
+	spec, err := BuildInteractiveCommand(req, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{buildClaudeStreamArgs(req), buildClaudeArgs(req), spec.Command} {
+		i := slices.Index(args, "--tools")
+		if i < 0 || i+1 >= len(args) || args[i+1] != "Read,Glob,Grep" || !slices.Contains(args, "--strict-mcp-config") || !slices.Contains(args, "dontAsk") {
+			t.Errorf("unsafe coordinator tools: %q", args)
+		}
+	}
+	ordinary := buildClaudeStreamArgs(RunRequest{Provider: ProviderClaude, Mode: ModeClaudePlan})
+	if !slices.Contains(ordinary, "plan") || slices.Contains(ordinary, "--tools") {
+		t.Fatalf("ordinary plan changed: %q", ordinary)
+	}
+}
+
 func testClaudePrint(t *testing.T, includeImage bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -67,6 +106,7 @@ func testClaudePrint(t *testing.T, includeImage bool) {
 	req := RunRequest{
 		Provider: ProviderClaude, Prompt: "Synthetic prompt", WorktreePath: t.TempDir(),
 	}
+	req.Coordinator = os.Getenv("COVE_TEST_COORDINATOR") == "1"
 	if includeImage {
 		t.Setenv("COVE_TEST_CLAUDE_IMAGE", "1")
 		path := filepath.Join(req.WorktreePath, "synthetic.png")
@@ -89,6 +129,8 @@ func testClaudePrint(t *testing.T, includeImage bool) {
 	var text string
 	for ev := range events {
 		switch ev.Kind {
+		case EventApproval:
+			t.Fatal("coordinator leaked a forbidden tool into user approvals")
 		case EventError:
 			t.Fatal(ev.Err)
 		case EventText:

@@ -297,6 +297,62 @@ func (b *pendingBackgroundFixture) Watch(ctx context.Context, id string, emit fu
 	return nil
 }
 
+func TestCoordinatorSplitSteering(t *testing.T) {
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo = false
+	th.runningMessage = &Message{ID: "sample", flowSplit: true}
+	th.Messages = []*Message{th.runningMessage}
+	done := make(chan struct{})
+	th.RunHandle = agent.NewInteractiveRunHandle(func() {}, done, nil).WithSteer(func(string, []string) bool { return true })
+	defer close(done)
+	if !a.trySteerActiveRun(nil, th, th.runningMessage, QueuedMessage{Text: "sample detail"}) || !th.runningMessage.flowSplit {
+		t.Error("local steering lost split marker")
+	}
+	th.runningMessage.flowSplit = true
+	a.applyBackgroundSteer(th, &backgroundRun{}, remote.DesktopSteer{ID: "sample", Text: "more details"})
+	if !th.runningMessage.flowSplit || th.Messages[len(th.Messages)-2].flowSplit {
+		t.Error("background steering should only hide the split reply")
+	}
+}
+
+func TestCoordinatorRestoresPendingSplit(t *testing.T) {
+	prefs := config.DefaultPreferences()
+	prefs.Threads = []config.SavedThread{{ID: "th-1", Workspace: string(WorkspaceQuick), Provider: string(ProviderCodex),
+		Messages: []config.SavedMessage{
+			{ID: "msg-u-2", IsUser: true, Text: "sample", FlowSplit: true},
+			{ID: "msg-a-3", FlowSplit: true, BackgroundRun: &config.SavedAgentRun{ID: "run-4", Request: []byte(`{"ThreadID":"th-1","Provider":"codex","Mode":"bypass","Prompt":"sample"}`)}},
+		}}}
+	prefs.Flows = []config.Flow{{ID: "flow-5", State: "confirm", Steps: [6]config.FlowStep{flowPlan: {ThreadID: "th-1"}}}}
+	client := &pendingBackgroundFixture{startRequests: make(chan remote.DesktopRunRequest, 1), missing: true,
+		backgroundFixture: backgroundFixture{saved: make(chan struct{}, 1)}}
+	a := NewApp()
+	a.DisableLiveTerminal()
+	defer a.Close()
+	a.ApplyPreferences(filepath.Join(t.TempDir(), "preferences.json"), prefs)
+	a.EnableBackgroundRuns(client)
+	a.ResumeBackgroundRuns()
+	select {
+	case req := <-client.startRequests:
+		if !req.Coordinator || req.Mode != agent.ModeCodexReadOnly {
+			t.Error("reopened coordinator lost planning restrictions")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending coordinator not resubmitted")
+	}
+	select {
+	case <-client.saved:
+		th := a.threadByID("th-1")
+		if m := th.Messages[1]; m.Text != "finished" || displayMessageText(th, m) != "" {
+			t.Error("replayed split exposed as prose")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("replayed coordinator not saved")
+	}
+}
+
 func TestBackgroundChatResubmitsPendingStartAfterReopen(t *testing.T) {
 	wait := func(ch <-chan remote.DesktopRunRequest) remote.DesktopRunRequest {
 		t.Helper()

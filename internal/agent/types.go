@@ -262,6 +262,8 @@ type RunRequest struct {
 	MCPServers   []map[string]any
 	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 
+	Coordinator bool `json:",omitempty"` // Restrict coordinators even when resuming an approved session.
+
 	Environment []string `json:"-"` // Optional inherited environment supplied by the desktop over its private socket.
 
 	// Optional history is materialized only on the host running the CLI.
@@ -616,6 +618,9 @@ func (r *ExecRunner) startCLI(ctx context.Context, cli CLIStatus, req RunRequest
 }
 
 func (r *ExecRunner) startProvider(ctx context.Context, cli CLIStatus, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	if err := req.restrictCoordinator(); err != nil {
+		return nil, err
+	}
 	if cli.InWSL() {
 		var err error
 		req, err = cli.wsl.linuxRequest(ctx, req)

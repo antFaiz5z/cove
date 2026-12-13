@@ -337,6 +337,9 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 								})
 							}
 						}
+						if msg.flowSplit {
+							continue
+						}
 						text := msg.Text
 						if !msg.IsUser && step.ReportID != "" && step.ReportID == msg.ID {
 							text = a.flowReport(f, i)

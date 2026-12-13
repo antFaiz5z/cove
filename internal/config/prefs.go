@@ -102,6 +102,7 @@ type SavedCI struct {
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
+	FlowSplit         bool               `json:"flow_split,omitempty"`
 	HandoffFrom       string             `json:"handoff_from,omitempty"`
 	HandoffTo         string             `json:"handoff_to,omitempty"`
 	AutoHandoff       bool               `json:"auto_handoff,omitempty"`

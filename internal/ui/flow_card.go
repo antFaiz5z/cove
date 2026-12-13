@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"cove/internal/components"
@@ -33,7 +34,7 @@ func (a *App) flowReport(f *config.Flow, i int) string {
 	if th := a.threadByID(step.ThreadID); th != nil {
 		for j := len(th.Messages) - 1; j >= 0; j-- {
 			m := th.Messages[j]
-			if !m.IsUser && m.Text != "" && (step.ReportID == "" || step.ReportID == m.ID) {
+			if !m.IsUser && !m.flowSplit && m.Text != "" && (step.ReportID == "" || step.ReportID == m.ID) {
 				if text := reportText(m.Text); text != "" {
 					return text
 				}
@@ -51,6 +52,28 @@ func (a *App) flowOwnerName(f *config.Flow) string {
 	return providerDisplayName(Provider(stepRole(f, flowFix).Provider))
 }
 
+func (a *App) planSummary(f *config.Flow) string {
+	summary := a.tf("flow.planReady", map[string]any{"count": len(f.Tasks)})
+	var unused []string
+	for _, w := range planWorkers(f) {
+		// A role can fill several slots. Saved tasks carry the role snapshot.
+		if w.Role.Provider == "" || slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Role == w.Role }) {
+			continue
+		}
+		name := w.Role.Name
+		if name == "" {
+			name = a.workerName(w)
+		}
+		if !slices.Contains(unused, name) {
+			unused = append(unused, name)
+		}
+	}
+	if len(unused) > 0 {
+		summary += "\n" + a.tf("flow.unassigned", map[string]any{"members": strings.Join(unused, ", ")})
+	}
+	return summary
+}
+
 func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowConsole) {
 	state := a.flowStatus(f)
 	lead := stepRole(f, flowPlan)
@@ -66,7 +89,9 @@ func (a *App) renderFlowCardBody(p components.Palette, f *config.Flow, c *flowCo
 		a.renderFlowUsage(p, f)
 	})
 	summary := a.t("flow." + state)
-	if state == "revise" && repairable(f, f.RepairOwner) && f.Phase == "review" {
+	if state == "confirm" && len(f.Tasks) > 0 {
+		summary = a.planSummary(f)
+	} else if state == "revise" && repairable(f, f.RepairOwner) && f.Phase == "review" {
 		summary = a.tf("flow.reviewHint", map[string]any{"owner": a.flowOwnerName(f), "reviewer": providerDisplayName(Provider(stepRole(f, flowReview).Provider))})
 	} else if _, ok := a.flow.autoFix[f]; ok {
 		summary = a.t("flow.autoHint")
@@ -250,6 +275,9 @@ func (a *App) renderInlineFlow(p components.Palette, pane *ChatPane, th *Thread,
 }
 
 func (a *App) coordinatorFlow(id string) *config.Flow {
+	if id == "" {
+		return nil
+	}
 	for _, f := range a.flow.runs {
 		if f.Steps[flowPlan].ThreadID == id {
 			return f

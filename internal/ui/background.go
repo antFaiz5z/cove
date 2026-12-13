@@ -76,6 +76,11 @@ func (a *App) ResumeBackgroundRuns() {
 			th.StartedAt = msg.backgroundRun.StartedAt
 			run := a.attachBackgroundRun(th, msg)
 			_ = json.Unmarshal(msg.backgroundRun.Request, &run.request)
+			// A pending request saved before coordinator restrictions may need resubmission.
+			if a.coordinatorFlow(th.ID) != nil {
+				run.request.Coordinator = true
+				run.request.Mode = agent.CoordinatorMode(run.request.Provider)
+			}
 			run.started.Store(true)
 			close(run.ready)
 			go a.watchBackgroundRun(th, msg, run, turnDiffBaseline{}, true, nil)
@@ -190,7 +195,7 @@ func (a *App) watchBackgroundRun(th *Thread, msg *Message, run *backgroundRun, b
 				// The stored transcript may contain a prefix of the journal,
 				// including messages added by mid-turn steering.
 				*msg = Message{
-					ID: msg.ID, ThinkingLive: true, backgroundRun: msg.backgroundRun,
+					ID: msg.ID, ThinkingLive: true, backgroundRun: msg.backgroundRun, flowSplit: msg.flowSplit,
 					textSig: msg.textSig, doneSig: msg.doneSig, activityRev: msg.activityRev,
 				}
 				if index := slices.Index(th.Messages, msg); index >= 0 {
@@ -398,7 +403,7 @@ func (a *App) applyBackgroundSteer(th *Thread, run *backgroundRun, steer remote.
 	prompt := run.steering[steer.ID]
 	delete(run.steering, steer.ID)
 	user := &Message{ID: "msg-u-" + steer.ID, IsUser: true, Text: steer.Text, Attachments: prompt.Attachments}
-	reply := &Message{ID: "msg-a-" + steer.ID, ThinkingLive: true}
+	reply := &Message{ID: "msg-a-" + steer.ID, ThinkingLive: true, flowSplit: th.runningMessage.flowSplit}
 	th.Messages = append(th.Messages, user, reply)
 	th.runningMessage = reply
 	th.refreshRequestStatus()

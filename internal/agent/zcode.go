@@ -720,6 +720,10 @@ func startZCodeAppServerWithArgs(
 	}
 
 	handlePermissionRequest := func(msg zcodeRPCMessage) {
+		if req.Coordinator {
+			replyToServer(msg, map[string]any{"decision": "deny", "reason": "Read-only coordinator"})
+			return
+		}
 		var p struct {
 			SessionID   string          `json:"sessionId"`
 			Tool        string          `json:"tool"`
@@ -1031,11 +1035,19 @@ func startZCodeAppServerWithArgs(
 				return fmt.Errorf("zcode session/subscribe: %s", subResp.Error.Message)
 			}
 
-			if req.SessionID != "" && modeID != "" {
-				_, _ = callRPC(runCtx, "session/setMode", map[string]any{
+			if (req.Coordinator || req.SessionID != "") && modeID != "" {
+				resp, err := callRPC(runCtx, "session/setMode", map[string]any{
 					"sessionId": sid,
 					"mode":      modeID,
 				})
+				if req.Coordinator {
+					if err != nil {
+						return err
+					}
+					if resp.Error != nil {
+						return fmt.Errorf("zcode session/setMode: %s", resp.Error.Message)
+					}
+				}
 			}
 
 			extraSend := map[string]any{}

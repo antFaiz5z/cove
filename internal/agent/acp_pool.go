@@ -691,7 +691,7 @@ func startACPWithPool(
 		questions := acpQuestions{ctx: runCtx, emit: emit, write: worker.writeJSON}
 		handlePerm := func(rawID json.RawMessage, rawParams json.RawMessage) {
 			var p acpPermissionParams
-			if err := json.Unmarshal(rawParams, &p); err != nil {
+			if req.Coordinator || json.Unmarshal(rawParams, &p) != nil {
 				_ = worker.writeJSON(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      rawID,
@@ -803,7 +803,7 @@ func startACPWithPool(
 				targetMode = cfg.ResolveMode(*session, targetMode)
 			}
 			mode := targetMode
-			if !cfg.ModePerTurn && mode == worker.lastMode {
+			if !req.Coordinator && !cfg.ModePerTurn && mode == worker.lastMode {
 				mode = ""
 			}
 			configured := *session

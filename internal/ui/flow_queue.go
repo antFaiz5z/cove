@@ -272,7 +272,8 @@ var quotaStatus = regexp.MustCompile(`(?i)\b(?:http|status|error|rejected|code)[
 func (a *App) handleTurnFailure(f *config.Flow, i int, m *Message) {
 	s := stepAt(f, i)
 	reason := m.lastError
-	if reason == "" {
+	// A cancelled split can end halfway through a JSON object.
+	if reason == "" && !m.flowSplit {
 		reason = m.Text
 	}
 	state := "failed"

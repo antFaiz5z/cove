@@ -866,8 +866,12 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 
+		Coordinator:            a.coordinatorFlow(th.ID) != nil,
 		ContextWindow:          th.ContextWindowID,
 		SessionCacheGeneration: a.background.sessionCacheGeneration + th.cacheGeneration,
+	}
+	if req.Coordinator {
+		req.Mode = agent.CoordinatorMode(req.Provider)
 	}
 	if !req.ForkSession && th.SessionID != "" && (th.Provider == ProviderClaude || th.Provider == ProviderCodex && th.pendingGoal != "") {
 		req.SessionGoal = th.goal
@@ -2442,6 +2446,8 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		Mode:         th.Mode,
 		ThreadID:     th.ID,
 	}
+
+	req.Coordinator = a.coordinatorFlow(th.ID) != nil
 
 	// Show the command preview while the background launch resolves any
 	// installation-dependent arguments.

@@ -193,6 +193,9 @@ func (a *App) restoreFlows(p config.Preferences) {
 		}
 		seen[f.ID] = true
 		a.bumpSeqFromID(f.ID)
+		if th := a.threadByID(f.Steps[flowPlan].ThreadID); th != nil {
+			restoreSplitMessages(th)
+		}
 		// Only journaled background turns can be reattached after a restart.
 		if f.State == "delivering" {
 			f.State = "merge"
@@ -457,7 +460,7 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 		}
 		if th := a.threadByID(stepAt(f, j).ThreadID); th != nil {
 			for k := len(th.Messages) - 1; k >= 0; k-- {
-				if m := th.Messages[k]; !m.IsUser && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
+				if m := th.Messages[k]; !m.IsUser && !m.flowSplit && m.Text != "" && (stepAt(f, j).ReportID == "" || stepAt(f, j).ReportID == m.ID) {
 					parts = append(parts, stepTitle(a, f, j)+"\n"+truncateRunes(m.Text, 10000))
 					break
 				}
@@ -467,6 +470,9 @@ func (a *App) flowPrompt(f *config.Flow, i int) string {
 	// Keep the approved assignment last. A sibling's instructions are not this worker's scope.
 	if i >= firstTask {
 		parts = append(parts, a.t("flow.scope")+"\n"+stepTitle(a, f, i))
+	}
+	if i == flowPlan {
+		parts = append(parts, a.coordinatorBrief(f))
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -517,6 +523,11 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 	var jobs []int
 	switch phase {
 	case "plan", "split":
+		if agent.CoordinatorMode(agent.Provider(stepRole(f, flowPlan).Provider)) == "" {
+			f.Phase = phase
+			a.flowFailure(f, errors.New(a.t("flow.unsupportedCoordinator")))
+			return
+		}
 		jobs = []int{flowPlan}
 	case "build":
 		for _, i := range readyWorkers(f) {
@@ -577,6 +588,11 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 	root, base, setup := repo.Path, f.Base, a.RunSetupScript
 	continuation, diverged := f.ContinueSHA, a.t("team.diverged")
 	baseSHA := f.BaseSHA
+	// Check the integration tree only before initial delegation. Later waves
+	// intentionally descend from the integrated commits of earlier workers.
+	firstWave := phase == "build" && len(f.Tasks) > 0 && !slices.ContainsFunc(f.Tasks, func(t config.FlowTask) bool { return t.Integrated })
+	checkPlan := baseSHA != "" && (phase == "plan" || phase == "split" || firstWave)
+	planChanged := a.t("flow.planChanged")
 	trees := make([]git.Checkout, firstTask+len(f.Tasks))
 	create := make([]bool, len(trees))
 	for i := range trees {
@@ -621,6 +637,9 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 						}
 					}
 					origin = start
+				} else if checkPlan {
+					// Every first-wave checkout must use the same validated commit.
+					start = baseSHA
 				} else {
 					start, err = trees[flowPlan].CleanHead(ctx)
 				}
@@ -634,6 +653,15 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 			}
 			if err = trees[i].Validate(ctx, root); err != nil {
 				break
+			}
+			if i == flowPlan && checkPlan {
+				rev, err = trees[i].CleanHead(ctx)
+				if err == nil && rev != baseSHA {
+					err = errors.New(planChanged)
+				}
+				if err != nil {
+					break
+				}
 			}
 			ready[i] = true
 		}
@@ -720,7 +748,11 @@ func (a *App) startFlowTurn(f *config.Flow, phase, approvedHead string) {
 				stepAt(f, i).ReportID = ""
 			}
 			recordFlow(f, phase, stepTitle(a, f, i), string(th.Provider))
-			a.dispatchPromptToThread(nil, th, a.flowPrompt(f, i), nil, nil)
+			msg := QueuedMessage{Text: a.flowPrompt(f, i), flowSplit: i == flowPlan && phase == "split"}
+			if i == flowPlan && phase == "plan" {
+				msg.displayGoal = f.Goal
+			}
+			a.dispatchQueuedMessage(nil, th, msg)
 			if approvedHead != "" && th.runningMessage != nil && stepAt(f, i).Running {
 				if a.flow.autoFix == nil {
 					a.flow.autoFix = make(map[*config.Flow]repairGrant)

@@ -35,6 +35,13 @@ func codexTurnRequest(req RunRequest, sid string, skills map[string]codexSkill) 
 		turnParams["effort"] = eff
 	}
 
+	if req.Coordinator {
+		// A resumed thread may have used a different sandbox. Pin each turn as well.
+		turnParams["sandboxPolicy"] = map[string]any{"type": "readOnly", "networkAccess": false}
+		turnParams["approvalPolicy"] = "never"
+		turnParams["approvalsReviewer"] = "user"
+		return "turn/start", turnParams
+	}
 	return codexSlashTurn(req, sid, skills, turnParams)
 }
 
@@ -441,6 +448,16 @@ func startCodexAppServerWithArgs(
 
 		handleServerRequest := func(rawID json.RawMessage, method string, rawParams json.RawMessage) {
 			idCopy := append(json.RawMessage(nil), rawID...)
+			if req.Coordinator {
+				switch method {
+				case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+					_ = writeJSON(map[string]any{"jsonrpc": "2.0", "id": idCopy, "result": map[string]any{"decision": "decline"}})
+					return
+				case "item/permissions/requestApproval":
+					_ = writeJSON(map[string]any{"jsonrpc": "2.0", "id": idCopy, "result": map[string]any{"permissions": map[string]any{}}})
+					return
+				}
+			}
 			switch method {
 			case "item/commandExecution/requestApproval":
 				var p struct {
@@ -1253,6 +1270,9 @@ func startCodexAppServerWithArgs(
 			emit(Event{Kind: EventLog, Text: "codex app-server session initialized"})
 
 			sandbox, approvalPolicy, reviewer := codexAppServerPolicy(req.Mode)
+			if req.Coordinator {
+				sandbox, approvalPolicy, reviewer = "read-only", "never", "user"
+			}
 			threadParams := map[string]any{
 				"sandbox":           sandbox,
 				"approvalPolicy":    approvalPolicy,

@@ -324,6 +324,7 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
+	flowSplit          bool // Scheduler protocol, retained for parsing but never rendered as chat prose.
 	HandoffFrom        Provider
 	HandoffTo          Provider
 	autoHandoff        bool
@@ -408,6 +409,8 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 // QueuedMessage is a pending user prompt waiting to execute once the active
 // agent turn finishes, or ready to interrupt/steer immediately.
 type QueuedMessage struct {
+	displayGoal    string
+	flowSplit      bool
 	handoff        *handoffInput
 	ID             string
 	Text           string

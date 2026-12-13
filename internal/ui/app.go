@@ -521,6 +521,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					CreatedPR:        (*PRBadge)(sm.CreatedPR),
 					CI:               slices.Clone(sm.CI),
 					timelineRecorded: sm.TimelineRecorded,
+					flowSplit:        sm.FlowSplit,
 				}
 				msg.restoreQuestions(sm.Questions)
 				if len(sm.ChangedFiles) > 0 {
@@ -764,6 +765,7 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 			CreatedPR:        (*config.SavedPRBadge)(m.CreatedPR),
 			CI:               slices.Clone(m.CI),
 			TimelineRecorded: m.timelineRecorded,
+			FlowSplit:        m.flowSplit,
 		}
 		if m.InlineDiff != nil {
 			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
@@ -2510,7 +2512,8 @@ func (a *App) trySteerActiveRun(tab *ChatTab, t *Thread, liveMsg *Message, promp
 			if liveMsg != nil {
 				liveMsg.finishStream()
 			}
-			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true}
+			// Steering adds a reply to the same scheduler turn.
+			nextReply := &Message{ID: a.nextID("msg-a"), ThinkingLive: true, flowSplit: liveMsg != nil && liveMsg.flowSplit}
 			t.Messages = append(t.Messages, userMessage, nextReply)
 			t.runningMessage = nextReply
 			t.Status = StatusRunning
@@ -2646,9 +2649,13 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	}
 	user := &Message{
 		ID:          msg.ID,
+		flowSplit:   msg.flowSplit,
 		IsUser:      true,
 		Text:        displayText,
 		Attachments: atts,
+	}
+	if msg.displayGoal != "" {
+		user.Text = msg.displayGoal
 	}
 	if h := msg.handoff; h != nil {
 		// Retries reuse the generated caption but must not repeat the switch marker.
@@ -2674,6 +2681,7 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 	if a.Runner != nil && !t.IsDemo {
 		reply := &Message{
 			handoff:      msg.handoff,
+			flowSplit:    msg.flowSplit,
 			ID:           a.nextID("msg-a"),
 			ThinkingLive: true,
 		}

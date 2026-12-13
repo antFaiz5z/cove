@@ -102,7 +102,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						a.renderThreadSubheader(pal, p, tab, t)
 					})
 
-					if t.Team == nil && tab.showTUI(t) {
+					if a.canUseAgentTUI(t) && tab.showTUI(t) {
 						ui.Dynamic(func() {
 							a.trackChat(&t.terminalRev)
 							_ = a.sig.locale.Get()
@@ -111,7 +111,7 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 						return
 					}
 					ui.Dynamic(func() {
-						if tab.ensureViewModeSig().Get() == 1 {
+						if a.canUseAgentTUI(t) && tab.ensureViewModeSig().Get() == 1 {
 							_ = a.sig.locale.Get()
 							ui.Text(a.t("chat.tuiWaiting")).Style(style.Width(style.Fill), style.Padding(6, 14), style.Background(pal.SurfaceMuted), style.FontSize(12), style.TextColor(pal.TextSecondary))
 						}
@@ -917,21 +917,23 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					btn := components.GhostButton(pal, a.t("handoff.open"), icons.arrowRight, pal.TextSecondary, false)
 					btn.Key("handoff-" + pane.ID + "-" + tab.ID).OnClick(func() { a.focusPane(pane); a.openHandoff(t, handoffContinue) })
 				}
-				modeSig := tab.ensureViewModeSig()
-				components.Segmented(pal, modeSig, false, a.t("chat.modeChat"), a.t("chat.modeTUI"))
-				ui.Watch(modeSig.Get, func(next, prev int) {
-					if next == prev || tab.ViewMode == next {
-						return
-					}
-					tab.ViewMode = next
-					a.focusPane(pane)
-					if tab.ViewMode == 1 {
-						a.ensureAgentTUI(t, false)
-					} else {
-						a.refreshThreadDiffsAsync(t, nil, false)
-					}
-					a.Sync()
-				})
+				if a.canUseAgentTUI(t) {
+					modeSig := tab.ensureViewModeSig()
+					components.Segmented(pal, modeSig, false, a.t("chat.modeChat"), a.t("chat.modeTUI"))
+					ui.Watch(modeSig.Get, func(next, prev int) {
+						if next == prev || tab.ViewMode == next {
+							return
+						}
+						tab.ViewMode = next
+						a.focusPane(pane)
+						if tab.ViewMode == 1 {
+							a.ensureAgentTUI(t, false)
+						} else {
+							a.refreshThreadDiffsAsync(t, nil, false)
+						}
+						a.Sync()
+					})
+				}
 
 				if t.hasWorkspaceDir() {
 					if !compact {
@@ -952,6 +954,10 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 				}
 			})
 		})
+}
+
+func (a *App) canUseAgentTUI(t *Thread) bool {
+	return t.Team == nil && (a.coordinatorFlow(t.ID) == nil || agent.SupportsCoordinatorTUI(agent.Provider(t.Provider)))
 }
 
 func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
@@ -1792,6 +1798,9 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 }
 
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
+	if m.IsUser && m.flowSplit {
+		return
+	}
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
 	if m.HandoffFrom != "" && m.HandoffTo != "" {
@@ -2161,7 +2170,7 @@ func (a *App) renderPromptSuggestions(pal components.Palette, pane *ChatPane, ta
 }
 
 func displayMessageText(t *Thread, m *Message) string {
-	if m == nil || m.IsUser || m.Text == "" {
+	if m == nil || m.IsUser || m.flowSplit || m.Text == "" {
 		return ""
 	}
 	if t != nil && t.Provider == ProviderCodex && strings.Contains(m.Text, "::") {
@@ -4267,22 +4276,26 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										})
 								})
 								if !compact {
-									modeOpt := a.permissionModeOption(prov, mode)
-									modeLbl := a.t(modeOpt.LabelKey)
-									modeCol := pal.TextMuted
-									if modeOpt.Danger {
-										modeCol = pal.Danger
+									if a.coordinatorFlow(t.ID) != nil {
+										components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.t("flow.readOnlyPlanning"))
+									} else {
+										modeOpt := a.permissionModeOption(prov, mode)
+										modeLbl := a.t(modeOpt.LabelKey)
+										modeCol := pal.TextMuted
+										if modeOpt.Danger {
+											modeCol = pal.Danger
+										}
+										modeWrap := ui.Box().Key("comp-mode-" + tab.ID)
+										modeWrap.Children(func() {
+											active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
+											components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
+												Key("comp-mode-btn-" + tab.ID).
+												OnClick(func() {
+													a.focusPane(pane)
+													a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
+												})
+										})
 									}
-									modeWrap := ui.Box().Key("comp-mode-" + tab.ID)
-									modeWrap.Children(func() {
-										active := a.SimplePicker.Open && a.SimplePicker.Kind == "mode" && a.SimplePicker.TabID == tab.ID
-										components.GhostButton(pal, modeLbl+" ▾", icons.shield, modeCol, active).
-											Key("comp-mode-btn-" + tab.ID).
-											OnClick(func() {
-												a.focusPane(pane)
-												a.openSimplePicker("mode", pane, tab, modeWrap.Bounds())
-											})
-									})
 									if a.threadHasGitDiffs(t) {
 										components.GhostButton(pal, "@git-diff", nil, pal.TextMuted, false).
 											Key("comp-gitdiff-" + tab.ID).

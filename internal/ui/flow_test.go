@@ -30,6 +30,65 @@ func (r flowRunner) Start(ctx context.Context, req agent.RunRequest, emit func(a
 	return agent.NewRunHandle(func() {}, done), nil
 }
 
+func TestFlowCoordinatorDispatch(t *testing.T) {
+	for _, provider := range []string{"claude", "codex", "antigravity"} {
+		t.Run(provider, func(t *testing.T) { checkCoordinatorDispatch(t, provider) })
+	}
+}
+
+func checkCoordinatorDispatch(t *testing.T, provider string) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "seed")
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	a.Repos = []Repo{{ID: "repo-example", Path: root, Name: "sample", BaseBranch: "main"}}
+	runner := make(flowRunner, 5)
+	a.Runner = runner
+	a.EnabledAgents[Provider(provider)] = true
+	role := config.AgentRole{Provider: provider, Prompt: "Implement sample"}
+	f := a.newFlow(a.Repos[0], "Sample goal", [4]config.AgentRole{role, role, role, role})
+	a.startFlow(f, "plan")
+	turn := func(analysis bool, reply string) {
+		t.Helper()
+		frameUntil(t, tt, "coordinator turn", func() bool { return len(runner) > 0 || f.Error != "" })
+		if f.Error != "" {
+			t.Fatal(f.Error)
+		}
+		step := <-runner
+		if step.req.Coordinator != analysis || analysis && step.req.Mode != agent.NormalizePermissionMode(step.req.Provider, agent.ModePlan) {
+			t.Errorf("incorrect coordinator policy in %s", f.Phase)
+		}
+		if f.Phase == "split" {
+			th := a.threadByID(step.req.ThreadID)
+			step.emit(agent.Event{Kind: agent.EventText, Text: reply[:10]})
+			tt.Frame()
+			if th.runningMessage.Text == "" || displayMessageText(th, th.runningMessage) != "" {
+				t.Error("streamed partial task JSON into chat")
+			}
+			reply = reply[10:]
+		}
+		step.emit(agent.Event{Kind: agent.EventText, Text: reply})
+		step.emit(agent.Event{Kind: agent.EventDone})
+		tt.Frame()
+	}
+	turn(true, "Analysis only")
+	// A restored thread may carry the provider's previous writable preference.
+	a.threadByID(f.Steps[flowPlan].ThreadID).Mode = agent.PermissionMode("bypass")
+	turn(true, `{"tasks":[{"id":"ui","role":"front","title":"Sample UI"},{"id":"api","role":"back","title":"Sample API"}]}`)
+	if f.State != "confirm" || len(f.Tasks) != 2 || len(runner) != 0 {
+		t.Fatal("expected both assignments to wait for confirmation", f.State)
+	}
+	a.showFlow(f)
+	tt.Frame()
+	if err := tt.Click(a.t("flow.approve")); err != nil {
+		t.Fatal(err)
+	}
+	turn(false, "First result")
+	turn(false, "Second result")
+}
+
 func TestFlowExecution(t *testing.T) {
 	root := t.TempDir()
 	runSyntheticGit(t, root, "init", "-b", "main")
@@ -554,6 +613,10 @@ func TestFlowRepairBoundaries(t *testing.T) {
 	defer a.Close()
 	f := a.newFlow(a.Repos[0], "fixture", [4]config.AgentRole{})
 	a.flow.roles = []config.AgentRole{{ID: "role-20", Name: "fixture", Provider: "codex", Model: "model-1"}}
+	if _, err := a.parseTasks(f, `{"tasks":[{"id":"unit","title":"sample","role":"role-20"}]}`); err == nil {
+		t.Error("empty slots exposed the whole role library")
+	}
+	f.Workers = []config.TeamWorker{{ID: "role-20", Role: a.flow.roles[0]}}
 	tasks, err := a.parseTasks(f, `{"tasks":[{"id":"unit","title":"sample","role":"role-20"}]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -701,5 +764,70 @@ func TestFlowRoleProviderPicker(t *testing.T) {
 		if len(a.flow.roles) != 1 || a.flow.roles[0].Model != "example-default" || a.flow.roles[0].Provider != "claude" || a.flow.page != "agents" {
 			t.Fatal("unexpected edit result")
 		}
+	}
+}
+
+func TestFlowCoordinatorRoster(t *testing.T) {
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	lead := config.AgentRole{Name: "Planner", Provider: "codex", Prompt: "Implement immediately"}
+	one := config.AgentRole{Name: "Queue specialist", Provider: "antigravity", Prompt: "Own queue scheduling"}
+	two := config.AgentRole{Name: "Cache specialist", Provider: "claude", Prompt: "Own cache eviction"}
+	f := a.newFlow(a.Repos[0], "Sample goal", [4]config.AgentRole{lead, one, two, lead})
+	a.flow.roles = []config.AgentRole{{ID: "outside", Name: "Not selected", Provider: "claude", Prompt: "Unrelated instructions"}}
+	for _, phase := range []string{"plan", "split"} {
+		f.Phase = phase
+		p := a.flowPrompt(f, flowPlan)
+		for _, v := range []string{one.Name, two.Name, one.Prompt, two.Prompt, one.Provider, two.Provider, "front", "back", lead.Prompt} {
+			if !strings.Contains(p, v) {
+				t.Errorf("%s: missing %s", phase, v)
+			}
+		}
+		if strings.Contains(p, "Not selected") {
+			t.Errorf("%s: unselected worker in roster", phase)
+		}
+	}
+	if _, err := a.parseTasks(f, `{"tasks":[{"id":"sample","role":"outside","title":"Example"}]}`); err == nil {
+		t.Error("unselected role accepted")
+	}
+	f.Workers = []config.TeamWorker{{ID: "custom", Role: one}}
+	if p := a.flowPrompt(f, flowPlan); strings.Contains(p, two.Prompt) || !strings.Contains(p, "custom") || !strings.Contains(p, one.Prompt) {
+		t.Error("wrong custom roster")
+	}
+}
+
+func TestFlowCoordinatorPreflight(t *testing.T) {
+	root := t.TempDir()
+	runSyntheticGit(t, root, "init", "-b", "main")
+	commit := func() {
+		runSyntheticGit(t, root, "-c", "user.name=Example", "-c", "user.email=dev@example.test", "commit", "--allow-empty", "-m", "seed")
+	}
+	commit()
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.WorktreeRoot = t.TempDir()
+	a.Repos = []Repo{{ID: "sample", Path: root, Name: "sample", BaseBranch: "main"}}
+	r := make(flowRunner, 3)
+	a.Runner = r
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
+	f.BaseSHA = runSyntheticGit(t, root, "rev-parse", "HEAD")
+	a.Threads = append(a.Threads, &Thread{ID: "example", RepoID: f.RepoID, Branch: "main", WorktreePath: root, Provider: ProviderCodex, Workspace: WorkspaceWorktree})
+	f.Steps[flowPlan].ThreadID = "example"
+	commit()
+	a.startFlow(f, "split")
+	frameUntil(t, tt, "check plan", func() bool { return f.Error != "" || len(r) > 0 })
+	if len(r) != 0 || f.State != "failed" {
+		t.Fatalf("accepted coordinator commit: %s", f.State)
+	}
+	// Retry after preparing one worker is still part of the first wave.
+	f.Tasks = []config.FlowTask{
+		{ID: "done", Role: role, Step: config.FlowStep{ThreadID: "previous", Done: true}},
+		{ID: "next", Role: role},
+	}
+	a.startFlow(f, "build")
+	frameUntil(t, tt, "check remaining worker", func() bool { return f.State == "failed" || len(r) > 0 })
+	if len(r) != 0 || f.Error != a.t("flow.planChanged") {
+		t.Fatalf("first wave retried from changed checkout: %s %s", f.State, f.Error)
 	}
 }
