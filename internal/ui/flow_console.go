@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -12,6 +13,12 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
+
+type convScrollState struct {
+	scroll      *ui.ScrollState
+	forceBottom bool
+	lastMaxY    float32
+}
 
 type flowConsole struct {
 	zoom                             *ui.Signal[float32]
@@ -25,6 +32,22 @@ type flowConsole struct {
 	hostThreadID                     string
 	pane                             *ChatPane
 	drafts                           map[int]*ui.Signal[string]
+	convScrolls                      map[string]*convScrollState
+}
+
+func (c *flowConsole) scrollFor(slug string) *convScrollState {
+	if c.convScrolls == nil {
+		c.convScrolls = make(map[string]*convScrollState)
+	}
+	st, ok := c.convScrolls[slug]
+	if !ok {
+		st = &convScrollState{
+			scroll:      ui.NewScrollState(),
+			forceBottom: true,
+		}
+		c.convScrolls[slug] = st
+	}
+	return st
 }
 
 func newFlowConsole(f *config.Flow, i int) *flowConsole {
@@ -232,79 +255,126 @@ func (a *App) renderFlowConversation(p components.Palette, f *config.Flow, panel
 		})
 	}
 	components.Segmented(p, panel.tab, true, a.t("flow.chatTab"), a.t("flow.memberChanges"))
-	ui.ScrollView().Key("conversation-"+stepSlug(f, i)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
+	slug := stepSlug(f, i)
+	ui.Box().Key("conversation-wrap-"+slug).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Dynamic(func() {
 			// Allow viewing committed review diffs even if the step's live thread was cleaned up.
 			if panel.tab.Get() == 1 {
-				scope := "inspector-" + stepSlug(f, i)
-				if (i == flowReview || i == flowTest) && f.Reviewed != "" {
-					a.renderFlowDiff(p, f, scope)
-					return
-				}
-				if th == nil {
-					components.CompactEmptyState(p, icons.fileCode, a.memberEmptyCopy(f, i), "")
-					return
-				}
-				// Keep Changes tab independent of chatRev so streaming tokens never
-				// restart git diff or collapse an expanded file diff.
-				ui.Dynamic(func() {
-					trackRev(&th.turnRev)
-					a.renderMemberFiles(p, th, scope)
+				ui.ScrollView().Key("conversation-changes-"+slug).Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(10)).Children(func() {
+					scope := "inspector-" + slug
+					if (i == flowReview || i == flowTest) && f.Reviewed != "" {
+						a.renderFlowDiff(p, f, scope)
+						return
+					}
+					if th == nil {
+						components.CompactEmptyState(p, icons.fileCode, a.memberEmptyCopy(f, i), "")
+						return
+					}
+					// Keep Changes tab independent of chatRev so streaming tokens never
+					// restart git diff or collapse an expanded file diff.
+					ui.Dynamic(func() {
+						trackRev(&th.turnRev)
+						a.renderMemberFiles(p, th, scope)
+					})
 				})
 				return
 			}
 			if th == nil {
-				components.CompactEmptyState(p, icons.chatIcon, a.memberEmptyCopy(f, i), "")
+				ui.ScrollView().Key("conversation-empty-"+slug).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					components.CompactEmptyState(p, icons.chatIcon, a.memberEmptyCopy(f, i), "")
+				})
 				return
 			}
-			ui.Dynamic(func() {
+			cs := panel.scrollFor(slug)
+			// Auto-scroll to the latest message on first open/member switch, and keep
+			// following live streaming output while the user stays near the bottom.
+			ui.Effect(func() {
 				trackRev(&th.turnRev)
 				a.trackChat(&th.outputRev)
-				if role.Prompt != "" {
-					ui.Text(truncateRunes(role.Prompt, 300)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
+				maxY := cs.scroll.MaxY()
+				curY := ui.Untrack(func() float32 { return cs.scroll.Y() })
+				if cs.forceBottom {
+					if maxY > 0 {
+						cs.scroll.ScrollTo(0, maxY)
+						cs.forceBottom = false
+						cs.lastMaxY = maxY
+					}
+					return
 				}
-				// Render in chronological order so the conversation reads top-to-bottom toward the composer.
-				for n := 0; n < len(th.Messages); n++ {
-					msg := th.Messages[n]
-					if msg.Tools != nil {
-						for j, tool := range msg.Tools.Items {
-							label := tool.Label
-							if label == "" {
-								label = tool.Target
-							}
-							if label == "" {
-								continue
-							}
-							ui.Row().Key(fmt.Sprintf("tool-%s-%d", msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-								color := p.Success
-								if tool.Running {
-									color = p.Link
-								} else if tool.Failed {
-									color = p.Danger
+				if maxY > cs.lastMaxY && (cs.lastMaxY <= 0 || curY >= cs.lastMaxY-48) {
+					cs.scroll.ScrollTo(0, maxY)
+				}
+				cs.lastMaxY = maxY
+			})
+			ui.ScrollView().Key("conversation-"+slug).TrackScroll(cs.scroll).Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(10)).Children(func() {
+				ui.Dynamic(func() {
+					trackRev(&th.turnRev)
+					a.trackChat(&th.outputRev)
+					if role.Prompt != "" {
+						ui.Text(truncateRunes(role.Prompt, 300)).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.TextSecondary))
+					}
+					// Render in chronological order so the conversation reads top-to-bottom toward the composer.
+					for n := 0; n < len(th.Messages); n++ {
+						msg := th.Messages[n]
+						if msg.Tools != nil {
+							for j, tool := range msg.Tools.Items {
+								label := tool.Label
+								if label == "" {
+									label = tool.Target
 								}
-								ui.Icon(flowDot).Style(s.FontSize(11), s.TextColor(color))
-								ui.Text(label).Tooltip(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
+								if label == "" {
+									continue
+								}
+								ui.Row().Key(fmt.Sprintf("tool-%s-%d", msg.ID, j)).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+									color := p.Success
+									if tool.Running {
+										color = p.Link
+									} else if tool.Failed {
+										color = p.Danger
+									}
+									ui.Icon(flowDot).Style(s.FontSize(11), s.TextColor(color))
+									ui.Text(label).Tooltip(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(p.TextSecondary))
+								})
+							}
+						}
+						text := msg.Text
+						if !msg.IsUser && step.ReportID != "" && step.ReportID == msg.ID {
+							text = a.flowReport(f, i)
+						}
+						if text == "" {
+							continue
+						}
+						if msg.IsUser {
+							ui.Column().Key("message-"+msg.ID).Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(90)), s.Padding(9, 12), s.Radius(14), s.Background(p.SurfaceMuted)).Children(func() {
+								ui.Text(text).Style(s.FontSize(13), s.TextColor(p.Text))
+							})
+						} else {
+							ui.Column().Key("message-"+msg.ID).Style(s.Width(s.Fill), s.Padding(11, 12), s.Gap(8), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.BorderSubtle)).Children(func() {
+								agentCaption(p, joinNotificationParts(providerDisplayName(th.Provider), msg.WorkDuration, a.formatUsageSummary(msg.Usage)))
+								markdown.View(formatMarkdownLinks(text, th.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, a.focusedPane(), th)).Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
 							})
 						}
 					}
-					text := msg.Text
-					if !msg.IsUser && step.ReportID != "" && step.ReportID == msg.ID {
-						text = a.flowReport(f, i)
-					}
-					if text == "" {
-						continue
-					}
-					if msg.IsUser {
-						ui.Column().Key("message-"+msg.ID).Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(90)), s.Padding(9, 12), s.Radius(14), s.Background(p.SurfaceMuted)).Children(func() {
-							ui.Text(text).Style(s.FontSize(13), s.TextColor(p.Text))
-						})
-					} else {
-						ui.Column().Key("message-"+msg.ID).Style(s.Width(s.Fill), s.Padding(11, 12), s.Gap(8), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.BorderSubtle)).Children(func() {
-							agentCaption(p, joinNotificationParts(providerDisplayName(th.Provider), msg.WorkDuration, a.formatUsageSummary(msg.Usage)))
-							markdown.View(formatMarkdownLinks(text, th.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, a.focusedPane(), th)).Style(s.Width(s.Fill), s.FontWeight(components.WeightRegular))
-						})
-					}
-				}
+				})
+			})
+			ui.Show(func() bool {
+				return !cs.forceBottom && cs.scroll.MaxY() > 40 && cs.scroll.Y() < cs.scroll.MaxY()-48
+			}, func() {
+				jump := ui.ButtonBase().Key("conv-jump-bottom-"+slug).Label(a.t("chat.scrollToBottom")).Style(
+					s.Position(s.Absolute), s.Right(8), s.Bottom(8), s.ZIndex(10),
+					s.Padding(5, 10), s.Radius(components.RadiusPill), s.Gap(4), s.Align(s.Center),
+					s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border),
+					s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: p.ShadowSoft}),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(p.SurfaceHover), s.BorderColor(p.BorderStrong)),
+					components.FloatingPillTransition, components.PressScale(0.96),
+				).OnClick(func() {
+					cs.scroll.ScrollTo(0, cs.scroll.MaxY(), components.AnimFast)
+				})
+				jump.Children(func() {
+					ui.Icon(icons.arrowDown).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
+					ui.Text(a.t("chat.scrollToBottom")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
+				})
 			})
 		})
 	})
@@ -353,6 +423,9 @@ func (a *App) renderFlowComposer(p components.Palette, f *config.Flow, panel *fl
 			a.openFlowThread(to.ID)
 			return
 		}
+		cs := panel.scrollFor(stepSlug(f, target))
+		cs.forceBottom = true
+		cs.scroll.ScrollTo(0, math.MaxFloat32)
 		a.sendOrQueuePrompt(nil, to, text, nil, nil)
 		draft.Set("")
 		a.Sync()

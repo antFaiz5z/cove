@@ -952,3 +952,65 @@ func TestSettingsNoResultsClearAndFlowEditorNoReposEmptyState(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "flow-editor-norepos-zh.png"), tt.Image())
 	}
 }
+
+func TestFlowConsoleConversationAutoScrollsToLatest(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+	repo := Repo{ID: "repo-scroll", Name: "sample", Path: t.TempDir(), BaseBranch: "main"}
+	a.Repos = []Repo{repo}
+	role := config.AgentRole{Provider: "codex"}
+	f := a.newFlow(repo, "Verify auto scroll to latest conversation turn", [4]config.AgentRole{role, role, role, role})
+	f.State = "confirm"
+	f.Phase = "plan"
+
+	msgs := make([]*Message, 0, 15)
+	for i := 1; i <= 15; i++ {
+		msgs = append(msgs, &Message{
+			ID:     fmt.Sprintf("m-%d", i),
+			IsUser: i%2 == 1,
+			Text:   fmt.Sprintf("Synthetic turn %d: %s", i, strings.Repeat("details ", 18)),
+		})
+	}
+	th := &Thread{ID: "th-lead-scroll", Provider: ProviderCodex, Status: StatusReady, Messages: msgs}
+	a.Threads = append(a.Threads, th)
+	f.Steps[flowPlan] = config.FlowStep{ThreadID: th.ID, Done: true}
+
+	a.showFlow(f)
+	tt.Frame()
+	tt.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "flow-console-autoscroll-zh.png"), tt.Image())
+	}
+
+	// The latest message at the bottom must be scrolled into the visible viewport on open.
+	latestRect, ok := tt.Find(msgs[len(msgs)-1].Text)
+	if !ok {
+		t.Fatal("latest conversation message did not render")
+	}
+	winH := float32(840)
+	if latestRect.Y+latestRect.H > winH+2 || latestRect.Y < 0 {
+		t.Fatalf("latest conversation message is outside visible viewport on open: rect=%+v (winH=%v)", latestRect, winH)
+	}
+	// The oldest message should have scrolled above the visible chat area.
+	firstRect, ok := tt.Find(msgs[0].Text)
+	if !ok {
+		t.Fatal("first conversation message missing")
+	}
+	if firstRect.Y >= latestRect.Y || firstRect.Y >= 0 {
+		t.Fatalf("expected oldest message scrolled above viewport: first=%+v latest=%+v", firstRect, latestRect)
+	}
+
+	// Appending a new message while at the bottom must keep following to the newest message.
+	nextMsg := &Message{ID: "m-16", IsUser: true, Text: "Synthetic newest streamed reply at bottom"}
+	th.Messages = append(th.Messages, nextMsg)
+	bumpSig(th.outputRev)
+	tt.Frame()
+	tt.Frame()
+	newestRect, ok := tt.Find(nextMsg.Text)
+	if !ok {
+		t.Fatal("newly appended message did not render")
+	}
+	if newestRect.Y+newestRect.H > winH+2 || newestRect.Y < 0 {
+		t.Fatalf("newly appended message did not auto-scroll into view: rect=%+v", newestRect)
+	}
+}
