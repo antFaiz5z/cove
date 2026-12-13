@@ -114,7 +114,7 @@ func TestSavedTeamAssignment(t *testing.T) {
 		d := teamDraft{goal: goal}
 		d.loadTeam(team)
 		a.assignMentions(&d)
-		if d.missingDuty || d.roles[0] != team.Coordinator || d.roles[3] != team.Reviewer || d.workers[0].Role != team.Workers[0].Role {
+		if d.missingDuty || !d.roles[0].Equal(team.Coordinator) || !d.roles[3].Equal(team.Reviewer) || !d.workers[0].Role.Equal(team.Workers[0].Role) {
 			t.Errorf("mention changed roster for %q", goal)
 		}
 	}
@@ -163,7 +163,7 @@ func TestSavedTeamBoard(t *testing.T) {
 	}
 	a.submitFlow("draft")
 	f := a.flow.runs[0]
-	if f.TeamInstructions != team.Instructions || len(f.Workers) != 1 || len(f.Tasks) != 0 || f.Tester == nil || *f.Tester != *team.Tester {
+	if f.TeamInstructions != team.Instructions || len(f.Workers) != 1 || len(f.Tasks) != 0 || f.Tester == nil || !f.Tester.Equal(*team.Tester) {
 		t.Fatal("draft lost roster")
 	}
 	a.showFlow(f)

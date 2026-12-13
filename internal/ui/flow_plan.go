@@ -113,7 +113,7 @@ func (a *App) savePlan(f *config.Flow) bool {
 				a.toast(a.t("flow.agentRequired"))
 				return false
 			}
-			if len(workers) > 0 && !slices.ContainsFunc(workers, func(w config.TeamWorker) bool { return w.Role == row.role }) {
+			if len(workers) > 0 && !slices.ContainsFunc(workers, func(w config.TeamWorker) bool { return w.Role.Equal(row.role) }) {
 				a.toast(a.t("flow.invalidPlan"))
 				return false
 			}
@@ -132,8 +132,9 @@ func (a *App) savePlan(f *config.Flow) bool {
 			// Newly added tasks start paused so resuming a sibling does not auto-launch them unexpectedly.
 			step.Hold = "paused"
 		}
-		tasks = append(tasks, config.FlowTask{ID: row.id, Title: strings.TrimSpace(row.title.Peek()), Role: row.role, DependsOn: slices.Clone(row.deps), Step: step})
+		tasks = append(tasks, config.FlowTask{ID: row.id, Title: strings.TrimSpace(row.title.Peek()), Role: row.role.Clone(), DependsOn: slices.Clone(row.deps), Step: step})
 		if j := ownerIndex(f, row.id); j >= firstTask {
+			tasks[i].ScopePaths = slices.Clone(f.Tasks[j-firstTask].ScopePaths)
 			tasks[i].CheckCommand = f.Tasks[j-firstTask].CheckCommand
 		}
 	}

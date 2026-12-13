@@ -582,7 +582,7 @@ func (a *App) prepareContinuation(d *teamDraft) {
 }
 
 func (a *App) startChatTeam(tab *ChatTab, source *Thread, repo Repo, d teamDraft, plan bool) {
-	team := &config.ChatTeam{TeamName: d.teamName, TeamInstructions: d.instructions, Tester: copyTester(d.tester), RepoID: d.repo, Base: d.base, Roles: d.roles, Workers: slices.Clone(d.workers)}
+	team := &config.ChatTeam{TeamName: d.teamName, TeamInstructions: d.instructions, Tester: copyTester(d.tester), RepoID: d.repo, Base: d.base, Roles: cloneRoles(d.roles), Workers: cloneWorkers(d.workers)}
 	created := source == nil
 	if created {
 		// The new tab hosts the transcript only. The scheduler owns all checkouts.
@@ -604,7 +604,7 @@ func (a *App) startChatTeam(tab *ChatTab, source *Thread, repo Repo, d teamDraft
 	source.Messages = append(source.Messages, msg)
 	tab.ForceScrollBottom = true
 	f := a.newFlow(repo, d.goal, d.roles)
-	f.Workers = slices.Clone(d.workers)
+	f.Workers = cloneWorkers(d.workers)
 	f.TeamName, f.TeamInstructions = d.teamName, d.instructions
 	f.Tester = copyTester(d.tester)
 	f.PreviousRound, f.ContinueSHA = d.previous, d.continueSHA

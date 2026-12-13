@@ -36,7 +36,7 @@ func (a *App) renderFlowAdvice(p components.Palette, f *config.Flow, scope strin
 			var before *config.FlowTask
 			if i < len(f.Tasks) {
 				before = &f.Tasks[i]
-				if before.Title == task.Title && before.Role == task.Role && slices.Equal(before.DependsOn, task.DependsOn) {
+				if before.Title == task.Title && before.Role.Equal(task.Role) && slices.Equal(before.ScopePaths, task.ScopePaths) && slices.Equal(before.DependsOn, task.DependsOn) {
 					continue
 				}
 			}
@@ -90,7 +90,7 @@ func (a *App) renderTaskChange(p components.Palette, key string, before *config.
 					if before.Title != task.Title {
 						description = before.Title + " → " + description
 					}
-					if before.Role != task.Role {
+					if !before.Role.Equal(task.Role) {
 						assignee = joinNotificationParts(owner(before.Role), before.Role.Model) + " → " + assignee
 					}
 					if !slices.Equal(before.DependsOn, task.DependsOn) {
@@ -98,7 +98,7 @@ func (a *App) renderTaskChange(p components.Palette, key string, before *config.
 					}
 				}
 				agentHintText(p, task.ID+" · "+description)
-				if task.Role.Model != "" || (before != nil && before.Role != task.Role) {
+				if task.Role.Model != "" || (before != nil && !before.Role.Equal(task.Role)) {
 					agentHintText(p, a.t("flow.role")+" · "+assignee)
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {

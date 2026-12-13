@@ -14,7 +14,7 @@ func copyTester(role *config.AgentRole) *config.AgentRole {
 	if role == nil {
 		return nil
 	}
-	copy := *role
+	copy := role.Clone()
 	return &copy
 }
 
@@ -36,7 +36,9 @@ func validSavedTeam(team config.SavedTeam) bool {
 func cloneTeams(teams []config.SavedTeam) []config.SavedTeam {
 	out := slices.Clone(teams)
 	for i := range out {
-		out[i].Workers = slices.Clone(teams[i].Workers)
+		out[i].Coordinator = teams[i].Coordinator.Clone()
+		out[i].Reviewer = teams[i].Reviewer.Clone()
+		out[i].Workers = cloneWorkers(teams[i].Workers)
 		out[i].Tester = copyTester(teams[i].Tester)
 	}
 	return out

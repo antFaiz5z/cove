@@ -8,7 +8,7 @@ import (
 )
 
 func (a *App) newFlow(repo Repo, goal string, roles [4]config.AgentRole) *config.Flow {
-	f := &config.Flow{ID: a.nextID("flow"), RepoID: repo.ID, Base: a.preferredBaseBranch(repo), Goal: strings.TrimSpace(goal), Roles: roles, State: "draft", Autonomy: config.AutonomyStrict}
+	f := &config.Flow{ID: a.nextID("flow"), RepoID: repo.ID, Base: a.preferredBaseBranch(repo), Goal: strings.TrimSpace(goal), Roles: cloneRoles(roles), State: "draft", Autonomy: config.AutonomyStrict}
 	recordFlow(f, f.State, "", "")
 	a.flow.runs = append([]*config.Flow{f}, a.flow.runs...)
 	return f

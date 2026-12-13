@@ -8,20 +8,40 @@ import (
 	"cove/internal/git"
 )
 
+func cloneRoles(roles [4]config.AgentRole) [4]config.AgentRole {
+	for i := range roles {
+		roles[i] = roles[i].Clone()
+	}
+	return roles
+}
+
+func cloneWorkers(workers []config.TeamWorker) []config.TeamWorker {
+	out := slices.Clone(workers)
+	for i := range out {
+		out[i].Role = out[i].Role.Clone()
+	}
+	return out
+}
+
+func cloneTasks(tasks []config.FlowTask) []config.FlowTask {
+	out := slices.Clone(tasks)
+	for i, t := range tasks {
+		out[i].Role = t.Role.Clone()
+		out[i].ScopePaths = slices.Clone(t.ScopePaths)
+		out[i].DependsOn = slices.Clone(t.DependsOn)
+	}
+	return out
+}
+
 // cloneFlow isolates editor drafts and asynchronous preference writes from live state.
 func cloneFlow(f *config.Flow) config.Flow {
 	snapshot := *f
 	snapshot.CheckCommands = slices.Clone(f.CheckCommands)
-	snapshot.Tasks = slices.Clone(f.Tasks)
-	for i, task := range f.Tasks {
-		snapshot.Tasks[i].DependsOn = slices.Clone(task.DependsOn)
-	}
-	snapshot.Workers = slices.Clone(f.Workers)
+	snapshot.Roles = cloneRoles(f.Roles)
+	snapshot.Tasks = cloneTasks(f.Tasks)
+	snapshot.Workers = cloneWorkers(f.Workers)
 	snapshot.Steps[flowFix].RerunRole = copyTester(f.Steps[flowFix].RerunRole)
-	if f.Tester != nil {
-		tester := *f.Tester
-		snapshot.Tester = &tester
-	}
+	snapshot.Tester = copyTester(f.Tester)
 	if f.ReviewedFiles != nil {
 		count := *f.ReviewedFiles
 		snapshot.ReviewedFiles = &count

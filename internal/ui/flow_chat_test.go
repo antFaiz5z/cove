@@ -260,7 +260,7 @@ func TestChatTeamAssignments(t *testing.T) {
 	}
 	a.flow.roles = []config.AgentRole{{ID: "role-1", Name: "Gemini", Provider: "claude", Model: "sample-model", Prompt: "sample prompt"}}
 	d = teamDraft{goal: "@Codex backend, @Claude frontend, @Gemini review"}
-	if a.assignMentions(&d) != 3 || d.roles[3] != a.flow.roles[0] {
+	if a.assignMentions(&d) != 3 || !d.roles[3].Equal(a.flow.roles[0]) {
 		t.Fatalf("saved role was lost: %+v", d)
 	}
 }
@@ -440,12 +440,12 @@ func TestTeamWorkers(t *testing.T) {
 	r := config.AgentRole{ID: "role-1", Name: "Sample QA", Provider: "claude", Prompt: "Sample checks"}
 	f := &config.Flow{Workers: []config.TeamWorker{{ID: r.ID, Role: r}}}
 	a.flow.roles = []config.AgentRole{{ID: r.ID, Provider: "codex", Name: "Other"}}
-	if team := flowParticipants(f); len(team) != 3 || team[1] != r {
+	if team := flowParticipants(f); len(team) != 3 || !team[1].Equal(r) {
 		t.Fatal("planner listed removed workers", team)
 	}
 	const planned = `{"tasks":[{"id":"qa","title":"UI checks","role":"role-1"}]}`
 	tasks, err := a.parseTasks(f, planned)
-	if err != nil || len(tasks) != 1 || tasks[0].Role != r {
+	if err != nil || len(tasks) != 1 || !tasks[0].Role.Equal(r) {
 		t.Fatal("planned role changed after library edit", err)
 	}
 	if _, err := a.parseTasks(f, `{"tasks":[{"id":"api","title":"backend","role":"back"}]}`); err == nil {

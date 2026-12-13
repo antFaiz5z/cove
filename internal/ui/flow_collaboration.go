@@ -174,6 +174,9 @@ func (a *App) revisedTasks(f *config.Flow) ([]config.FlowTask, error) {
 			}
 			task.Step = old.Step
 			task.CheckCommand = old.CheckCommand
+			if task.ScopePaths == nil {
+				task.ScopePaths = slices.Clone(old.ScopePaths)
+			}
 			result[i-firstTask] = task
 		} else {
 			result = append(result, task)

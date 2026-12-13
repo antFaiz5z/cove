@@ -169,7 +169,7 @@ func TestTeamMentionDuties(t *testing.T) {
 		d := teamDraft{goal: goal}
 		a.assignMentions(&d)
 		f := &config.Flow{Tester: d.tester, Roles: d.roles}
-		if d.roles[1].ID != "" || stepRole(f, flowTest).ID != "role-31" || !slices.Contains(flowParticipants(f), a.flow.roles[0]) {
+		if d.roles[1].ID != "" || stepRole(f, flowTest).ID != "role-31" || !slices.ContainsFunc(flowParticipants(f), a.flow.roles[0].Equal) {
 			t.Errorf("tester not assigned for %s", goal)
 		}
 	}

@@ -93,7 +93,7 @@ func TestFlowRerunIntegrated(t *testing.T) {
 			t.Fatalf("missing %q in %s", part, turn.req.Prompt)
 		}
 	}
-	if !slices.Contains(f.PastThreads, "old-fix") || f.Tasks[0].Role != old || f.Tasks[0].Step.ThreadID != "original" || !f.Tasks[1].Integrated || f.CheckedSHA != "" || f.Reviewed != "" || f.Steps[flowTest].Done || f.Steps[flowReview].ReportID != "" {
+	if !slices.Contains(f.PastThreads, "old-fix") || !f.Tasks[0].Role.Equal(old) || f.Tasks[0].Step.ThreadID != "original" || !f.Tasks[1].Integrated || f.CheckedSHA != "" || f.Reviewed != "" || f.Steps[flowTest].Done || f.Steps[flowReview].ReportID != "" {
 		t.Fatal("history or verification state corrupted")
 	}
 	if err := os.WriteFile(filepath.Join(tree, "guide.txt"), []byte("sample"), 0600); err != nil {
@@ -105,7 +105,7 @@ func TestFlowRerunIntegrated(t *testing.T) {
 		t.Fatal("lost interrupted rerun", f.State)
 	}
 	saved := a.savedFlows()[0]
-	if stepRole(&saved, flowFix) != nextRole {
+	if !stepRole(&saved, flowFix).Equal(nextRole) {
 		t.Fatal("lost reassignment in saved state")
 	}
 	a.startFlow(f, "fix")
@@ -249,7 +249,7 @@ func TestFlowRerunDoesNotLeakIntoRepair(t *testing.T) {
 	f := a.newFlow(a.Repos[0], "Sample", [4]config.AgentRole{role, role, role, role})
 	f.State, f.Phase, f.RepairOwner = "accept", "review", "front"
 	f.Steps[flowFix] = config.FlowStep{Done: true, ThreadID: "old", RerunRole: &config.AgentRole{Provider: "claude"}}
-	if stepRole(f, flowFix) != role {
+	if !stepRole(f, flowFix).Equal(role) {
 		t.Error("manual repair would still use the rerun role")
 	}
 	a.requestRepair(f, "front")

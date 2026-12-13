@@ -241,6 +241,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 	go func() {
 		var err error
 		ready := make([]bool, len(trees))
+		starts := make([]string, len(trees))
 		var rev, origin string
 		for i, t := range trees {
 			if t.Path == "" {
@@ -270,6 +271,7 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 				if err != nil {
 					break
 				}
+				starts[i] = start
 				trees[i].Branch, trees[i].Path, _, err = git.CreateWorktree(ctx, root, t.Path, t.Branch, start, setup)
 				if err != nil {
 					break
@@ -312,6 +314,9 @@ func (a *App) prepareFlowTurn(f *config.Flow, phase, approvedHead string, select
 			for i, ok := range ready {
 				if ok && create[i] {
 					a.flowThread(f, i, trees[i])
+					if i != flowPlan {
+						stepAt(f, i).WorkerBase = starts[i]
+					}
 				}
 			}
 			if err != nil {
@@ -400,6 +405,7 @@ func (a *App) flowThread(f *config.Flow, i int, tree git.Checkout) *Thread {
 	role := stepRole(f, i)
 	provider := Provider(role.Provider)
 	if th := a.threadByID(stepAt(f, i).ThreadID); th != nil && th.Provider == provider && th.ModelID == role.Model {
+		th.Effort = role.Effort
 		return th
 	}
 	mode := agent.NormalizePermissionMode(agent.Provider(provider), a.DefaultModes[provider])
@@ -412,7 +418,7 @@ func (a *App) flowThread(f *config.Flow, i int, tree git.Checkout) *Thread {
 	}
 	th := &Thread{ID: a.nextID("th"), RepoID: f.RepoID, Title: taskLabel(a, f, i) + " · " + truncateRunes(f.Goal, 40),
 		Branch: tree.Branch, WorktreePath: tree.Path, BaseBranch: f.Base, Workspace: WorkspaceWorktree, Status: StatusReady,
-		Provider: provider, ModelLabel: modelLabelFor(provider), ModelID: role.Model, Mode: mode}
+		Provider: provider, ModelLabel: modelLabelFor(provider), ModelID: role.Model, Effort: role.Effort, Mode: mode}
 	a.Threads = append([]*Thread{th}, a.Threads...)
 	s := stepAt(f, i)
 	if s.ThreadID != "" {
