@@ -2128,7 +2128,7 @@ func (a *App) renderBotMarkdown(pal components.Palette, b *bots.Bot, m bots.BotM
 	source := &Thread{WorktreePath: workdir}
 	defer a.bindRenderMarkdownContext(nil, source, &a.MarkdownOpts)()
 	opts := a.markdownLinkOptions(&a.MarkdownOpts, nil, source)
-	doc := markdown.View(text, opts).Style(s.FontWeight(components.WeightRegular))
+	doc := markdown.View(formatMarkdownLinks(text, workdir, m.Streaming), opts).Style(s.FontWeight(components.WeightRegular))
 	sender := m.BotID
 	if b != nil {
 		sender = b.Name

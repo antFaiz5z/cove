@@ -486,6 +486,29 @@ func TestFormatMarkdownLinks(t *testing.T) {
 	}
 }
 
+func TestFormatMarkdownLinksWithFileSpaces(t *testing.T) {
+	const first = "file:///demo/Shared Data/log.json#L12"
+	const second = "file:///demo/Shared Data/run (2)/last_seen.json"
+	src := "查看 [日志](" + first + ") 和 [last_seen.json](" + second + ")。"
+	got := formatMarkdownLinks(src, "", false)
+	doc := parser.New(parser.Default)
+	doc.Set(got)
+	var dests []string
+	for _, n := range doc.Inlines(1) {
+		if n.Kind == parser.Link {
+			dests = append(dests, n.Dest)
+		}
+	}
+	if !slices.Equal(dests, []string{first, second}) || parser.PlainText(doc.Inlines(1)) != "查看 日志 和 last_seen.json。" {
+		t.Fatalf("rendered %q with destinations %q", got, dests)
+	}
+	for _, text := range []string{"`" + src + "`", "```\n" + src + "\n```", "[log](file:///demo/log.json \"title\")", "[log](file:///demo/Shared Data/log"} {
+		if got := formatMarkdownLinks(text, "", true); got != text {
+			t.Errorf("changed %q to %q", text, got)
+		}
+	}
+}
+
 func TestFormatUserMessageLinksAsMarkdown(t *testing.T) {
 	wt := t.TempDir()
 	if _, ok := formatUserMessageLinksAsMarkdown("普通提问没有链接 foo_bar_baz", wt); ok {
@@ -842,7 +865,12 @@ func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		msg := bots.BotMessage{ID: "msg-example", Kind: "assistant", BotID: bot.ID, Text: "[Notes](notes.txt#L1)"}
+		logPath := filepath.Join(home, "sample log.json")
+		if err := os.WriteFile(logPath, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logURL := "file://" + filepath.ToSlash(logPath)
+		msg := bots.BotMessage{ID: "msg-example", Kind: "assistant", BotID: bot.ID, Text: "[Notes](notes.txt#L1) and [Log](" + logURL + ")"}
 		chatID := bot.Chats[0].ID
 		if _, err := mgr.AppendChatMessage(bot.ID, chatID, msg); err != nil {
 			t.Fatal(err)
@@ -862,6 +890,7 @@ func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
 		var opened []string
 		app.openURLFunc = func(path string) { opened = append(opened, path) }
 		link := trackMarkdownLink(app, "notes.txt#L1")
+		logLink := trackMarkdownLink(app, logURL)
 		check := func(dir string) {
 			t.Helper()
 			*link = ui.Rect{}
@@ -887,6 +916,14 @@ func TestBotFileLinksUseMessageWorkdirWithoutOpeningChatPreview(t *testing.T) {
 		}
 		app.openBotChat(bot.ID, chatID)
 		check(home)
+		if logLink.W == 0 {
+			t.Fatal("missing file link with a space in its path")
+		}
+		tester.ClickAt(markdownIconCenter(app, *logLink))
+		if !slices.Equal(opened, []string{logPath}) {
+			t.Fatalf("opened %q, want %q", opened, logPath)
+		}
+		opened = nil
 		app.openBotWorker(bot.ID, worker.ID)
 		check(worktree)
 		app.openBotGroup(group.ID)
