@@ -586,6 +586,15 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun malformedPairingUriPercentEscapesAreRejected() {
+        val valid = "cove://pair?host=http%3A%2F%2F192.0.2.1%3A8420&code=TEST1234"
+        assertEquals("http://192.0.2.1:8420" to "TEST1234", LiveCoveServeClient.parsePairingUri(valid))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=http%&code=TEST1234"))
+        assertNull(LiveCoveServeClient.parsePairingUri("cove://pair?host=http%3A%2F%2F192.0.2.1&code=%ZZ"))
+        assertNull(LiveCoveServeClient.parsePairingUri("$valid&%ZZ=value"))
+    }
+
+    @Test
     fun l10nCatalogsHaveFullParityAcrossAllEightLocales() {
         val dir = localesDir()
         val enRaw = File(dir, "cove-locale-en.json").readText(Charsets.UTF_8)

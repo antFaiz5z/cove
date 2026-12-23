@@ -104,8 +104,12 @@ class LiveCoveServeClient(
             for (part in trimmed.substring(qIdx + 1).split('&')) {
                 val eq = part.indexOf('=')
                 if (eq <= 0) continue
-                val k = URLDecoder.decode(part.substring(0, eq), "UTF-8")
-                val v = URLDecoder.decode(part.substring(eq + 1), "UTF-8").trim()
+                val (k, v) = try {
+                    URLDecoder.decode(part.substring(0, eq), "UTF-8") to
+                        URLDecoder.decode(part.substring(eq + 1), "UTF-8").trim()
+                } catch (_: IllegalArgumentException) {
+                    return null
+                }
                 when (k) {
                     "host" -> host = v
                     "code" -> code = v
