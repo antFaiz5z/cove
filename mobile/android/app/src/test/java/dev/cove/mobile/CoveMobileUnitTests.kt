@@ -6,10 +6,14 @@ import dev.cove.mobile.model.*
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.ui.components.CoveMarkdownBlock
 import dev.cove.mobile.ui.components.CoveMarkdownParser
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -172,6 +176,85 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
+    @Test
+    fun sseNotificationsSurviveRefreshCoalescing() = runTest {
+        assertCoalescedNotifications(
+            first = CoveSSEFrame(1, "message.delta", "{}"),
+            queued = listOf(
+                CoveSSEFrame(2, "approval.requested", """{"thread_id":"t1"}"""),
+                CoveSSEFrame(3, "thread.finished", """{"id":"t1"}"""),
+                CoveSSEFrame(4, "thread.finished", """{"id":"t2"}"""),
+                CoveSSEFrame(5, "thread.finished", """{"id":"t2"}""")
+            ),
+            expectedIds = listOf("ap-1", "t1", "t2")
+        )
+    }
+
+    @Test
+    fun sseCompletionNotificationIsNotReplayedByLaterRefresh() = runTest {
+        assertCoalescedNotifications(
+            first = CoveSSEFrame(1, "thread.finished", """{"id":"t1"}"""),
+            queued = listOf(CoveSSEFrame(2, "message.delta", "{}")),
+            expectedIds = listOf("t1")
+        )
+    }
+
+    private fun TestScope.assertCoalescedNotifications(
+        first: CoveSSEFrame,
+        queued: List<CoveSSEFrame>,
+        expectedIds: List<String>
+    ) {
+        val base = SyntheticBackend()
+        val snapshotStarted = CompletableDeferred<Unit>()
+        val releaseSnapshot = CompletableDeferred<Unit>()
+        var calls = 0
+        val backend = object : CoveBackendClient by base {
+            override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                if (calls++ == 0) {
+                    snapshotStarted.complete(Unit)
+                    releaseSnapshot.await()
+                }
+                return base.fetchSnapshot(refreshDiffs)
+            }
+        }
+        val notified = mutableListOf<Int>()
+        val notifier = object : CoveNotifier {
+            override fun hasPermission() = true
+            override fun notify(id: Int, title: String, body: String, threadId: String?) {
+                notified += id
+            }
+        }
+        val storeScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometric(true),
+            notifier = notifier,
+            l10nFactory = { lang -> CoveL10n.fromDirectory(localesDir(), lang) },
+            scope = storeScope
+        )
+        try {
+            store.handleSSEFrame(first)
+            testScheduler.runCurrent()
+            assertTrue(snapshotStarted.isCompleted)
+
+            // Deliver events while the first snapshot is suspended.
+            queued.forEach(store::handleSSEFrame)
+            assertTrue(notified.isEmpty())
+
+            releaseSnapshot.complete(Unit)
+            testScheduler.advanceUntilIdle()
+
+            val expected = expectedIds.map { it.hashCode() }
+            assertEquals(expected, notified)
+            // A normal event after the queued batch must not replay notifications.
+            store.handleSSEFrame(CoveSSEFrame(6, "message.delta", "{}"))
+            testScheduler.advanceUntilIdle()
+            assertEquals(expected, notified)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
     @Test fun replaceOnlyPreviousPairingOnSameHost() = runTest {
         val backend = SyntheticBackend()
         val current = PairedHostCredentials("https://host.test", "new", "dev-self", "test")

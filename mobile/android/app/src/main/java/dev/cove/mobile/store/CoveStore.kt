@@ -309,6 +309,8 @@ class CoveStore(
     @Volatile private var pendingThreadSync = false
     @Volatile private var pendingSnapshotSync = false
     @Volatile private var pendingDiffSync = false
+    private var pendingApprovalNotification = false
+    private val pendingFinishedThreadIds = linkedSetOf<String>()
     private val pendingAckThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val notifiedApprovalIds = mutableSetOf<String>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -469,7 +471,7 @@ class CoveStore(
         }
     }
 
-    private fun handleSSEFrame(frame: CoveSSEFrame) {
+    internal fun handleSSEFrame(frame: CoveSSEFrame) {
         pendingThreadSync = true
         val isLightDelta = frame.event == "message.delta"
         if (!isLightDelta || _state.value.activeThreadId == null) {
@@ -478,8 +480,12 @@ class CoveStore(
         if (frame.event == "diff.updated" || frame.event == "thread.finished" || frame.event == "resync_required") {
             pendingDiffSync = true
         }
-        val finishedTid = if (frame.event == "thread.finished") extractSSEThreadId(frame.data) else null
-        val isApprovalRequested = frame.event == "approval.requested"
+        // Notification intent must be coalesced along with the refresh flags;
+        // events arriving during a suspended refresh are handled on its next pass.
+        if (frame.event == "approval.requested") pendingApprovalNotification = true
+        if (frame.event == "thread.finished") {
+            extractSSEThreadId(frame.data)?.let(pendingFinishedThreadIds::add)
+        }
         if (frame.event == "thread.finished" || frame.event == "approval.requested" || frame.event == "question.updated") {
             val eventTid = extractSSEThreadId(frame.data)
             if (eventTid != null && inForeground && _state.value.activeThreadId == eventTid) {
@@ -495,9 +501,13 @@ class CoveStore(
                 val needThread = pendingThreadSync
                 val needSnap = pendingSnapshotSync
                 val needDiffs = pendingDiffSync
+                val notifyApproval = pendingApprovalNotification
+                val finishedThreadIds = pendingFinishedThreadIds.toList()
                 pendingThreadSync = false
                 pendingSnapshotSync = false
                 pendingDiffSync = false
+                pendingApprovalNotification = false
+                pendingFinishedThreadIds.clear()
 
                 val openId = _state.value.activeThreadId
                 if (needThread && openId != null) {
@@ -509,8 +519,9 @@ class CoveStore(
                     refreshSnapshot(silent = true)
                 }
 
+                if (!isActive) break
                 if (_state.value.notifyApprovals) {
-                    if (isApprovalRequested) {
+                    if (notifyApproval) {
                         for (gate in _state.value.pendingApprovals) {
                             if (notifiedApprovalIds.add(gate.id)) {
                                 notifier.notify(
@@ -522,7 +533,8 @@ class CoveStore(
                             }
                         }
                     }
-                    if (finishedTid != null && _state.value.activeThreadId != finishedTid) {
+                    for (finishedTid in finishedThreadIds) {
+                        if (_state.value.activeThreadId == finishedTid) continue
                         val th = _state.value.thread(finishedTid)
                         if (th != null) {
                             notifier.notify(
@@ -1121,6 +1133,11 @@ class CoveStore(
     fun disconnectHost() {
         sseJob?.cancel(); sseJob = null
         sseSyncJob?.cancel(); sseSyncJob = null
+        pendingThreadSync = false
+        pendingSnapshotSync = false
+        pendingDiffSync = false
+        pendingApprovalNotification = false
+        pendingFinishedThreadIds.clear()
         botsSseJob?.cancel(); botsSseJob = null
         botsSseSyncJob?.cancel(); botsSseSyncJob = null
         pendingBotsSseRefresh = false
