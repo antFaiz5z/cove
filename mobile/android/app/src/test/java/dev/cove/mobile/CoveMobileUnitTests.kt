@@ -595,6 +595,15 @@ class CoveMobileUnitTests {
     }
 
     @Test
+    fun malformedPairingQrShowsExistingValidationError() = runTest {
+        val store = makeStore(client = null)
+        store.pairHost("cove://pair?host=http%&code=TEST1234")
+        assertEquals(CoveRemoteException.InvalidPairingInput().message, store.state.value.pairingErrorMessage)
+        assertFalse(store.state.value.isPairingInProgress)
+        assertFalse(store.state.value.isLiveMode)
+    }
+
+    @Test
     fun l10nCatalogsHaveFullParityAcrossAllEightLocales() {
         val dir = localesDir()
         val enRaw = File(dir, "cove-locale-en.json").readText(Charsets.UTF_8)
